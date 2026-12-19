@@ -3,7 +3,11 @@ import SwiftUI
 @MainActor
 struct MachineDetailView: View {
     @ObservedObject var client: BridgeClient
+    @EnvironmentObject private var store: MachineStore
     @State private var busyAction = false
+    @State private var editingURL = false
+    @State private var urlDraft = ""
+    @State private var urlError: String?
     @State private var openedSession: SessionSummary?
     @State private var logLines: [String]?
     @State private var showLogoutConfirm = false
@@ -71,6 +75,36 @@ struct MachineDetailView: View {
                 LabeledContent("桥接版本", value: client.bridgeVersion)
             }
             LabeledContent("地址", value: client.machine.displayAddress)
+            LabeledContent("传输", value: client.machine.usesTLS ? "wss（TLS）+ 端到端加密" : "ws + 端到端加密")
+            Button("修改连接地址") {
+                let m = client.machine
+                urlDraft = m.url ?? "ws://\(m.host):\(m.port)"
+                urlError = nil
+                editingURL = true
+            }
+            if let urlError { Text(urlError).font(.footnote).foregroundStyle(.red) }
+        }
+        .alert("连接地址", isPresented: $editingURL) {
+            TextField("wss://example.com/orbit", text: $urlDraft)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+            Button("保存") { saveURL() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("直连填 ws://主机:8765。用 Caddy 或 nginx 反向代理并配好证书后，填 wss://域名/路径。")
+        }
+    }
+
+    private func saveURL() {
+        let s = urlDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let m = client.machine
+        if s.isEmpty || s == "ws://\(m.host):\(m.port)" {
+            store.setURL(nil, for: m.id)
+        } else if PairingInfo.isValidSocketURL(s) {
+            store.setURL(s, for: m.id)
+        } else {
+            urlError = "地址要以 ws:// 或 wss:// 开头"
         }
     }
 

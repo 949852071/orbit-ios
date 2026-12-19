@@ -20,6 +20,7 @@ final class MachineStore: ObservableObject {
         if let i = machines.firstIndex(where: { $0.host == info.host && $0.port == info.port }) {
             var m = machines[i]
             m.name = info.name
+            m.url = info.url
             m.pairedAt = Date()
             machines[i] = m
             Keychain.save(info.key, account: m.id.uuidString)
@@ -28,7 +29,7 @@ final class MachineStore: ObservableObject {
             persist()
             return m
         }
-        let m = Machine(id: UUID(), name: info.name, host: info.host, port: info.port, pairedAt: Date())
+        let m = Machine(id: UUID(), name: info.name, host: info.host, port: info.port, pairedAt: Date(), url: info.url)
         Keychain.save(info.key, account: m.id.uuidString)
         machines.append(m)
         persist()
@@ -39,6 +40,15 @@ final class MachineStore: ObservableObject {
         guard let i = machines.firstIndex(of: m) else { return }
         machines[i].name = name
         persist()
+    }
+
+    /// 改连接地址（比如换成反向代理后的 wss:// 地址），不用重新配对。
+    func setURL(_ url: String?, for id: UUID) {
+        guard let i = machines.firstIndex(where: { $0.id == id }) else { return }
+        let trimmed = url?.trimmingCharacters(in: .whitespacesAndNewlines)
+        machines[i].url = (trimmed?.isEmpty ?? true) ? nil : trimmed
+        persist()
+        clients[id]?.update(machine: machines[i])
     }
 
     func remove(_ m: Machine) {

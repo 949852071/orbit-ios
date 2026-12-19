@@ -45,7 +45,7 @@ final class BridgeClient: ObservableObject {
         case failed(String)
     }
 
-    let machine: Machine
+    @Published private(set) var machine: Machine
     @Published private(set) var state: State = .idle
     @Published private(set) var bridgeVersion: String = ""
     @Published private(set) var agentRunning = false
@@ -107,6 +107,13 @@ final class BridgeClient: ObservableObject {
                 fail(error.localizedDescription)
             }
         }
+    }
+
+    func update(machine m: Machine) {
+        let was = wantsConnection
+        disconnect()
+        machine = m
+        if was { connect() }
     }
 
     func disconnect() {
@@ -181,6 +188,9 @@ final class BridgeClient: ObservableObject {
                     let reason: String
                     if t.closeCode == .policyViolation {
                         reason = "电脑拒绝了连接：配对密钥不对或已更换，请重新扫码配对"
+                    } else if (error as NSError).code == NSURLErrorServerCertificateUntrusted
+                                || (error as NSError).code == NSURLErrorSecureConnectionFailed {
+                        reason = "连不上 \(self.machine.displayAddress)：服务器的 TLS 证书不被 iPhone 信任，请用正规证书（例如 Let's Encrypt）"
                     } else {
                         reason = "连不上 \(self.machine.displayAddress)：\(error.localizedDescription)"
                     }

@@ -9,7 +9,7 @@
   "engines": { "node": ">=18" },
   "scripts": {
     "start": "node src/bridge.js",
-    "test": "node test/e2e.test.js"
+    "test": "node test/e2e.test.js && node test/tls.test.js"
   },
   "dependencies": {
     "qrcode-terminal": "^0.12.0",

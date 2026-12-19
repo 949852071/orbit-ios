@@ -84,6 +84,53 @@ git clone https://github.com/949852071/orbit-ios.git && bash orbit-ios/start-bri
 
 想让它常驻，可以用 tmux 或 systemd 跑这个脚本。
 
+## 用域名和 wss 连接（推荐公网服务器这么做）
+
+App 可以用两种方式连接：
+
+- **ws 直连：** `ws://服务器:8765`。每条消息本身都用配对密钥做了 AES-256-GCM 加密，内容别人看不到，但连接本身是明文，别人能看出你在连这个端口。为了这种方式能用，App 在 Info.plist 里允许了非 HTTPS 连接（`NSAllowsArbitraryLoads`）。
+- **wss（TLS）：** 外面再套一层 TLS，看起来和普通 HTTPS 一样，适合放在公网服务器上。iPhone 只信任正规证书（比如 Let's Encrypt），自签证书连不上。
+
+**方法一：Caddy 反向代理（最省事，自动申请证书）**
+
+```
+n.example.com {
+    reverse_proxy /orbit* 127.0.0.1:8765
+}
+```
+
+桥接程序只监听本机，并告诉手机实际地址：
+
+```bash
+bash start-bridge.sh --host 127.0.0.1 --public-url wss://n.example.com/orbit
+```
+
+**方法二：nginx 反向代理（已有证书时）**
+
+```nginx
+location /orbit {
+    proxy_pass http://127.0.0.1:8765;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_read_timeout 1d;
+}
+```
+
+启动命令同上。
+
+**方法三：桥接程序直接用证书**
+
+```bash
+bash start-bridge.sh --tls-cert /etc/letsencrypt/live/n.example.com/fullchain.pem \
+                     --tls-key  /etc/letsencrypt/live/n.example.com/privkey.pem \
+                     --advertise n.example.com
+```
+
+运行桥接程序的用户要能读这两个文件。
+
+已经配对过的电脑不用重新扫码：在 App 里进入这台电脑 →「修改连接地址」，填 `wss://n.example.com/orbit`。
+
 ## 第二步：拿到 IPA
 
 云端没有 Xcode，所以这里给的是源码加自动打包方案。两种方式任选：
@@ -123,7 +170,7 @@ git clone https://github.com/949852071/orbit-ios.git && bash orbit-ios/start-bri
 - 每条消息都用 32 字节的配对密钥做 AES-256-GCM 加密，带时间戳和随机数，电脑端拒绝密钥不对、时间差超过 5 分钟或重复的消息，连续失败 10 次的地址封 10 分钟。
 - 配对链接等于这台电脑上代理的控制权，只在自己的设备之间传。怀疑泄露就用 `--rotate-key` 重启。
 - 手机只能在 `-w` 列出的目录里开会话。代理本身能做什么，还要看 agy 的权限设置。
-- 因为消息自带加密，App 允许连接非 HTTPS 的地址（局域网、Tailscale 地址）。
+- 因为消息自带加密，App 允许连接非 HTTPS 的地址（局域网、Tailscale 地址、ws:// 直连）。放在公网上更推荐用 wss，见上面「用域名和 wss 连接」。
 
 ## 已知限制
 

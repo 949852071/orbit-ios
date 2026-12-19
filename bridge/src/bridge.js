@@ -14,6 +14,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
+const https = require('https');
 const { WebSocketServer } = require('ws');
 const { seal, Opener, b64url } = require('./crypto');
 
@@ -28,6 +29,9 @@ function parseArgs(argv) {
     workspaces: [],
     agentCmd: process.env.ORBIT_AGENT_CMD || 'agy acp',
     advertise: process.env.ORBIT_ADVERTISE_HOST || '',
+    publicUrl: process.env.ORBIT_PUBLIC_URL || '',
+    tlsCert: process.env.ORBIT_TLS_CERT || '',
+    tlsKey: process.env.ORBIT_TLS_KEY || '',
     configDir: process.env.ORBIT_CONFIG_DIR || path.join(os.homedir(), '.orbit-bridge'),
     rotateKey: false,
     noQr: false,
@@ -45,6 +49,9 @@ function parseArgs(argv) {
       case '-w': case '--workspace': opts.workspaces.push(next()); break;
       case '--agent-cmd': opts.agentCmd = next(); break;
       case '--advertise': opts.advertise = next(); break;
+      case '--public-url': opts.publicUrl = next(); break;
+      case '--tls-cert': opts.tlsCert = next(); break;
+      case '--tls-key': opts.tlsKey = next(); break;
       case '--config-dir': opts.configDir = next(); break;
       case '--rotate-key': opts.rotateKey = true; break;
       case '--no-qr': opts.noQr = true; break;
@@ -62,6 +69,9 @@ function parseArgs(argv) {
     if (!fs.existsSync(w) || !fs.statSync(w).isDirectory()) die(`工作区不存在或不是文件夹：${w}`);
   }
   if (!Number.isInteger(opts.port) || opts.port < 1 || opts.port > 65535) die('端口无效');
+  if (!!opts.tlsCert !== !!opts.tlsKey) die('--tls-cert 和 --tls-key 要一起给');
+  for (const f of [opts.tlsCert, opts.tlsKey]) if (f && !fs.existsSync(f)) die(`找不到证书文件：${f}`);
+  if (opts.publicUrl && !/^wss?:\/\/[^/\s]+/i.test(opts.publicUrl)) die('--public-url 要以 ws:// 或 wss:// 开头');
   return opts;
 }
 
@@ -75,6 +85,9 @@ function printHelp() {
       --host <地址>        监听地址（默认 0.0.0.0；只在本机用可写 127.0.0.1）
   -n, --name <名字>        在手机上显示的电脑名（默认主机名）
       --advertise <地址>   写进配对二维码的地址，例如 Tailscale 的 100.x.x.x 或 MagicDNS 名
+      --public-url <地址>  手机实际连接的完整地址，例如反向代理后的 wss://example.com/orbit
+      --tls-cert <文件>    直接用 TLS 证书提供 wss://（配合 --tls-key，例如 Let's Encrypt 的 fullchain.pem）
+      --tls-key <文件>     证书私钥（例如 privkey.pem）
       --agent-cmd <命令>   启动 ACP 代理的命令（默认 "agy acp"）
       --rotate-key         换一把新的配对密钥，旧手机全部失效
       --no-qr              不在终端里画二维码，只打印配对链接
@@ -379,11 +392,34 @@ class Bridge {
   }
 
   listen() {
-    const wss = new WebSocketServer({ host: this.opts.host, port: this.opts.port, maxPayload: 32 * 1024 * 1024 });
+    const maxPayload = 32 * 1024 * 1024;
+    const onError = (e) => die(`监听 ${this.opts.host}:${this.opts.port} 失败：${e.message}`);
+    let wss;
+    if (this.opts.tlsCert) {
+      const server = https.createServer({
+        cert: fs.readFileSync(this.opts.tlsCert),
+        key: fs.readFileSync(this.opts.tlsKey),
+      });
+      wss = new WebSocketServer({ server, maxPayload });
+      server.on('error', onError);
+      server.listen(this.opts.port, this.opts.host, () => this.printPairing());
+      this.server = server;
+    } else {
+      wss = new WebSocketServer({ host: this.opts.host, port: this.opts.port, maxPayload });
+      wss.on('listening', () => this.printPairing());
+      wss.on('error', onError);
+    }
     wss.on('connection', (ws, req) => this.onConnection(ws, req));
-    wss.on('listening', () => this.printPairing());
-    wss.on('error', (e) => die(`监听 ${this.opts.host}:${this.opts.port} 失败：${e.message}`));
     this.wss = wss;
+  }
+
+  connectUrl(host) {
+    if (this.opts.publicUrl) return this.opts.publicUrl;
+    if (this.opts.tlsCert) {
+      const h = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+      return `wss://${h}:${this.opts.port}`;
+    }
+    return '';
   }
 
   onConnection(ws, req) {
@@ -596,8 +632,11 @@ class Bridge {
   printPairing() {
     const host = this.opts.advertise || (this.opts.host === '0.0.0.0' ? guessLanAddress() : this.opts.host);
     const params = new URLSearchParams({ h: host, p: String(this.opts.port), n: this.opts.name });
+    const url = this.connectUrl(host);
+    if (url) params.set('u', url);
     const link = `orbit://pair?${params.toString()}#k=${b64url(this.key)}`;
-    console.log(`\nOrbit Bridge ${VERSION} 正在监听 ${this.opts.host}:${this.opts.port}`);
+    console.log(`\nOrbit Bridge ${VERSION} 正在监听 ${this.opts.host}:${this.opts.port}${this.opts.tlsCert ? '（TLS）' : ''}`);
+    console.log(`手机连接地址：${url || `ws://${host}:${this.opts.port}`}`);
     console.log(`代理命令：${this.opts.agentCmd}`);
     console.log(`工作区：\n  ${this.opts.workspaces.join('\n  ')}`);
     console.log('\n用 Orbit App 的「添加电脑」扫这个二维码，或把下面的链接粘贴进去：');
