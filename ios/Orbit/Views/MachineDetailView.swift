@@ -8,6 +8,10 @@ struct MachineDetailView: View {
     @State private var editingURL = false
     @State private var urlDraft = ""
     @State private var urlError: String?
+    @State private var filter: SessionFilter = .all
+    @State private var searchText = ""
+    @State private var renameTarget: SessionSummary?
+    @State private var renameDraft = ""
     @State private var openedSession: SessionSummary?
     @State private var logLines: [String]?
     @State private var showLogoutConfirm = false
@@ -27,10 +31,24 @@ struct MachineDetailView: View {
             .listRowBackground(GlassRowBackground())
         }
         .orbitScreen()
+        .searchable(text: $searchText, prompt: "搜索会话")
         .navigationTitle(client.machine.name)
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { try? await client.refreshSessions() }
         .onAppear { client.connect() }
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    run {
+                        let s = try await client.newSession(workspaceIndex: 0)
+                        openedSession = s
+                    }
+                } label: { Image(systemName: "plus.bubble") }
+                .keyboardShortcut("n", modifiers: .command)
+                .disabled(client.state != .connected || !client.agentRunning || client.workspaces.isEmpty || busyAction)
+                .accessibilityLabel("在第一个工作区新建会话")
+            }
+        }
         .navigationDestination(item: $openedSession) { s in
             SessionView(client: client, session: s)
         }
@@ -49,6 +67,14 @@ struct MachineDetailView: View {
                 .navigationTitle("代理日志")
                 .navigationBarTitleDisplayMode(.inline)
             }
+        }
+        .alert("重命名会话", isPresented: Binding(get: { renameTarget != nil }, set: { if !$0 { renameTarget = nil } })) {
+            TextField("名字", text: $renameDraft)
+            Button("保存") {
+                if let t = renameTarget { run { try await client.updateSession(t.sessionId, title: renameDraft) } }
+                renameTarget = nil
+            }
+            Button("取消", role: .cancel) { renameTarget = nil }
         }
         .confirmationDialog("退出电脑上 agy 的账号？", isPresented: $showLogoutConfirm, titleVisibility: .visible) {
             Button("退出登录", role: .destructive) { run { try await client.logout() } }
@@ -77,6 +103,11 @@ struct MachineDetailView: View {
                     Text(e).font(.footnote).foregroundStyle(.red)
                 }
                 LabeledContent("桥接版本", value: client.bridgeVersion)
+                if let w = client.versionWarning {
+                    Label(w, systemImage: "exclamationmark.triangle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                }
             }
             LabeledContent("地址", value: client.machine.displayAddress)
             LabeledContent("传输", value: client.machine.usesTLS ? "wss（TLS）+ 端到端加密" : "ws + 端到端加密")
@@ -173,36 +204,105 @@ struct MachineDetailView: View {
         }
     }
 
+    private var visibleSessions: [SessionSummary] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return client.sessions
+            .filter { s in
+                switch filter {
+                case .all: return !s.archived
+                case .active: return !s.archived && client.busySessions.contains(s.sessionId)
+                case .pinned: return s.pinned && !s.archived
+                case .unread: return !s.archived && client.isUnread(s)
+                case .archived: return s.archived
+                }
+            }
+            .filter { s in
+                guard !q.isEmpty else { return true }
+                if s.displayTitle.lowercased().contains(q) || s.preview.lowercased().contains(q) { return true }
+                return client.conversationText(s.sessionId).lowercased().contains(q)
+            }
+            .sorted { a, b in a.pinned != b.pinned ? a.pinned : a.updatedAt > b.updatedAt }
+    }
+
     private var sessionsSection: some View {
-        Section("会话") {
-            if client.sessions.isEmpty && client.remoteSessions.isEmpty {
-                Text("还没有会话").foregroundStyle(.secondary)
+        Section {
+            Picker("显示", selection: $filter) {
+                ForEach(SessionFilter.allCases) { f in Text(f.title).tag(f) }
             }
-            ForEach(client.sessions) { s in
-                Button { openedSession = s } label: {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(s.displayTitle).foregroundStyle(.primary).lineLimit(1)
-                            Text(s.updatedAt, style: .relative).font(.caption2).foregroundStyle(.secondary)
+            .pickerStyle(.menu)
+            if visibleSessions.isEmpty && (filter != .all || client.remoteSessions.isEmpty) {
+                Text(searchText.isEmpty ? "这里还没有会话" : "没有找到匹配的会话").foregroundStyle(.secondary)
+            }
+            ForEach(visibleSessions) { s in
+                Button { openSession(s) } label: {
+                    SessionRow(session: s, busy: client.busySessions.contains(s.sessionId), unread: client.isUnread(s))
+                }
+                .swipeActions(edge: .leading) {
+                    Button { toggle(s, pin: !s.pinned) } label: {
+                        Label(s.pinned ? "取消置顶" : "置顶", systemImage: s.pinned ? "pin.slash" : "pin")
+                    }
+                    .tint(.orange)
+                    Button { client.markUnread(s.sessionId) } label: { Label("标为未读", systemImage: "circle.badge") }
+                        .tint(.blue)
+                }
+                .swipeActions(edge: .trailing) {
+                    Button { toggle(s, archive: !s.archived) } label: {
+                        Label(s.archived ? "取消归档" : "归档", systemImage: s.archived ? "tray.and.arrow.up" : "archivebox")
+                    }
+                    .tint(.gray)
+                }
+                .contextMenu { sessionMenu(s) }
+            }
+            if filter == .all {
+                ForEach(client.remoteSessions) { s in
+                    Button {
+                        run {
+                            try await client.loadSession(s)
+                            openedSession = s
                         }
-                        Spacer()
-                        if client.busySessions.contains(s.sessionId) {
-                            ProgressView().controlSize(.small)
-                        }
+                    } label: {
+                        Label(s.displayTitle, systemImage: "clock.arrow.circlepath")
                     }
                 }
             }
-            ForEach(client.remoteSessions) { s in
-                Button {
-                    run {
-                        try await client.loadSession(s)
-                        openedSession = s
-                    }
-                } label: {
-                    Label(s.displayTitle, systemImage: "clock.arrow.circlepath")
-                }
+        } header: {
+            HStack {
+                Text("会话")
+                Spacer()
+                Button { run { try await client.refreshSessions() } } label: { Image(systemName: "arrow.clockwise") }
+                    .keyboardShortcut("r", modifiers: .command)
+                    .accessibilityLabel("刷新")
             }
         }
+    }
+
+    @ViewBuilder
+    private func sessionMenu(_ s: SessionSummary) -> some View {
+        Button { renameTarget = s; renameDraft = s.title } label: { Label("重命名", systemImage: "pencil") }
+        Button { toggle(s, pin: !s.pinned) } label: {
+            Label(s.pinned ? "取消置顶" : "置顶", systemImage: s.pinned ? "pin.slash" : "pin")
+        }
+        Button { client.markUnread(s.sessionId) } label: { Label("标为未读", systemImage: "circle.badge") }
+        Button { toggle(s, archive: !s.archived) } label: {
+            Label(s.archived ? "取消归档" : "归档", systemImage: s.archived ? "tray.and.arrow.up" : "archivebox")
+        }
+        Divider()
+        Button { UIPasteboard.general.string = s.sessionId } label: { Label("复制会话 ID", systemImage: "doc.on.doc") }
+    }
+
+    private func openSession(_ s: SessionSummary) {
+        if s.stale {
+            run {
+                try await client.loadSession(s)
+                openedSession = s
+            }
+        } else {
+            openedSession = s
+        }
+    }
+
+    private func toggle(_ s: SessionSummary, pin: Bool? = nil, archive: Bool? = nil) {
+        run { try await client.updateSession(s.sessionId, pinned: pin, archived: archive) }
     }
 
     private var toolsSection: some View {
@@ -285,6 +385,51 @@ struct PermissionCard: View {
         case "execute": return "terminal"
         case "fetch": return "network"
         default: return "wrench.and.screwdriver"
+        }
+    }
+}
+
+enum SessionFilter: String, CaseIterable, Identifiable {
+    case all, active, pinned, unread, archived
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .all: return "全部会话"
+        case .active: return "正在运行"
+        case .pinned: return "已置顶"
+        case .unread: return "未读"
+        case .archived: return "已归档"
+        }
+    }
+}
+
+private struct SessionRow: View {
+    let session: SessionSummary
+    let busy: Bool
+    let unread: Bool
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Circle()
+                .fill(unread ? Theme.accent : Color.clear)
+                .frame(width: 8, height: 8)
+                .padding(.top, 6)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 4) {
+                    if session.pinned { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.orange) }
+                    Text(session.displayTitle)
+                        .font(unread ? .body.weight(.semibold) : .body)
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                }
+                if !session.preview.isEmpty {
+                    Text(session.preview).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
+                Text(session.updatedAt, style: .relative).font(.caption2).foregroundStyle(.tertiary)
+            }
+            Spacer()
+            if busy { ProgressView().controlSize(.small) }
+            if session.archived { Image(systemName: "archivebox").foregroundStyle(.secondary) }
         }
     }
 }

@@ -37,7 +37,7 @@ target.build_configurations.each do |c|
   s['PRODUCT_BUNDLE_IDENTIFIER'] = 'com.example.orbitremote'
   s['INFOPLIST_FILE'] = 'Orbit/Info.plist'
   s['GENERATE_INFOPLIST_FILE'] = 'NO'
-  s['MARKETING_VERSION'] = '0.1.0'
+  s["MARKETING_VERSION"] = "0.2.0"
   s['CURRENT_PROJECT_VERSION'] = '1'
   s['SWIFT_VERSION'] = '5.0'
   s['IPHONEOS_DEPLOYMENT_TARGET'] = '17.0'

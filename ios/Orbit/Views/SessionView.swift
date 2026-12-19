@@ -10,7 +10,20 @@ struct SessionView: View {
     @State private var images: [Data] = []
     @State private var sending = false
     @State private var showThoughts = false
+    @State private var toolsTab: WorkspaceToolsView.Tab?
+    @State private var renaming = false
+    @State private var renameDraft = ""
+    @State private var showUsage = false
+    @State private var voiceBase = ""
+    @StateObject private var speech = SpeechInput()
+    @AppStorage(Prefs.chatFont) private var chatFont = "medium"
+    @AppStorage(Prefs.keepAwake) private var keepAwake = false
+    @AppStorage(Prefs.voiceLocale) private var voiceLocale = "zh-CN"
     @FocusState private var inputFocused: Bool
+
+    private var summary: SessionSummary {
+        client.sessions.first(where: { $0.sessionId == session.sessionId }) ?? session
+    }
 
     private var items: [ChatItem] { client.transcripts[session.sessionId]?.items ?? [] }
     private var isBusy: Bool { client.busySessions.contains(session.sessionId) }
@@ -31,7 +44,7 @@ struct SessionView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
                         ForEach(items) { item in
-                            ChatRow(item: item, showThoughts: showThoughts) { request, optionId in
+                            ChatRow(item: item, showThoughts: showThoughts, font: Prefs.chatFont(chatFont)) { request, optionId in
                                 do { try client.answer(request, optionId: optionId) }
                                 catch { client.lastError = error.localizedDescription }
                             }
@@ -60,16 +73,72 @@ struct SessionView: View {
             composer
         }
         .background(OrbitBackground())
-        .navigationTitle(session.displayTitle)
+        .navigationTitle(summary.displayTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button { toolsTab = .review } label: { Image(systemName: "sidebar.right") }
+                    .keyboardShortcut("k", modifiers: .command)
+                    .accessibilityLabel("审阅、文件和终端")
                 Menu {
-                    Toggle("显示思考过程", isOn: $showThoughts)
-                    Button("重新载入历史") { Task { try? await client.loadHistory(session.sessionId) } }
+                    Section {
+                        Button { renameDraft = summary.title; renaming = true } label: { Label("重命名", systemImage: "pencil") }
+                        Button { update(pinned: !summary.pinned) } label: {
+                            Label(summary.pinned ? "取消置顶" : "置顶", systemImage: summary.pinned ? "pin.slash" : "pin")
+                        }
+                        Button { client.markUnread(session.sessionId) } label: { Label("标为未读", systemImage: "circle.badge") }
+                        Button { update(archived: !summary.archived) } label: {
+                            Label(summary.archived ? "取消归档" : "归档", systemImage: summary.archived ? "tray.and.arrow.up" : "archivebox")
+                        }
+                    }
+                    Section {
+                        Menu {
+                            Button("整段对话") { UIPasteboard.general.string = client.conversationText(session.sessionId) }
+                            Button("最后一条回复") { UIPasteboard.general.string = client.lastAgentText(session.sessionId) ?? "" }
+                            Button("会话 ID") { UIPasteboard.general.string = session.sessionId }
+                        } label: { Label("复制", systemImage: "doc.on.doc") }
+                    }
+                    Section {
+                        Button { toolsTab = .review } label: { Label("审阅改动", systemImage: "doc.text.magnifyingglass") }
+                        Button { toolsTab = .files } label: { Label("打开文件", systemImage: "folder") }
+                        Button { toolsTab = .terminal } label: { Label("终端", systemImage: "terminal") }
+                        Button { showUsage = true } label: { Label("用量", systemImage: "chart.bar") }
+                    }
+                    Section {
+                        Toggle("显示思考过程", isOn: $showThoughts)
+                        Button("重新载入历史") { Task { try? await client.loadHistory(session.sessionId) } }
+                    }
                 } label: { Image(systemName: "ellipsis.circle") }
             }
         }
+        .sheet(item: $toolsTab) { tab in
+            WorkspaceToolsView(client: client, session: summary, initialTab: tab)
+        }
+        .sheet(isPresented: $showUsage) {
+            UsageSheet(usage: summary.usage, config: client.sessionConfigs[session.sessionId])
+                .presentationDetents([.medium, .large])
+        }
+        .alert("重命名会话", isPresented: $renaming) {
+            TextField("名字", text: $renameDraft)
+            Button("保存") { update(title: renameDraft) }
+            Button("取消", role: .cancel) {}
+        }
+        .onAppear {
+            client.markSeen(session.sessionId)
+            if keepAwake { UIApplication.shared.isIdleTimerDisabled = true }
+        }
+        .onDisappear {
+            client.markSeen(session.sessionId)
+            UIApplication.shared.isIdleTimerDisabled = false
+            speech.stop()
+        }
+        .onChange(of: items.count) { _, _ in client.markSeen(session.sessionId) }
+        .onChange(of: speech.transcript) { _, t in
+            if speech.isRecording { draft = voiceBase.isEmpty ? t : voiceBase + " " + t }
+        }
+        .alert("语音输入", isPresented: Binding(get: { speech.error != nil }, set: { if !$0 { speech.error = nil } })) {
+            Button("好", role: .cancel) {}
+        } message: { Text(speech.error ?? "") }
         .task {
             do { try await client.loadHistory(session.sessionId) }
             catch { /* 刚新建的会话可能还没有历史，忽略 */ }
@@ -107,6 +176,16 @@ struct SessionView: View {
                     }
                     .disabled(isBusy)
                 }
+                Button {
+                    if !speech.isRecording { voiceBase = draft }
+                    speech.toggle(locale: voiceLocale)
+                } label: {
+                    Image(systemName: speech.isRecording ? "waveform.circle.fill" : "mic")
+                        .font(.title3)
+                        .symbolEffect(.pulse, isActive: speech.isRecording)
+                }
+                .tint(speech.isRecording ? .red : Theme.accent)
+                .accessibilityLabel(speech.isRecording ? "停止语音输入" : "语音输入")
                 TextField(isBusy ? "代理在工作，可以先打好下一条" : "让代理做点什么…", text: $draft, axis: .vertical)
                     .lineLimit(1...6)
                     .padding(.vertical, 6)
@@ -118,12 +197,14 @@ struct SessionView: View {
                         Image(systemName: "stop.circle.fill").font(.title)
                     }
                     .tint(.red)
+                    .keyboardShortcut(".", modifiers: .command)
                     .accessibilityLabel("取消这一轮")
                 } else {
                     Button(action: send) {
                         Image(systemName: "arrow.up.circle.fill").font(.title)
                     }
                     .disabled(sending || (draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && images.isEmpty))
+                    .keyboardShortcut(.return, modifiers: .command)
                     .accessibilityLabel("发送")
                 }
             }
@@ -135,14 +216,22 @@ struct SessionView: View {
         }
     }
 
+    private func update(title: String? = nil, pinned: Bool? = nil, archived: Bool? = nil) {
+        Task { @MainActor in
+            do { try await client.updateSession(session.sessionId, title: title, pinned: pinned, archived: archived) }
+            catch { client.lastError = error.localizedDescription }
+        }
+    }
+
     private func change(_ work: @escaping () async throws -> Void) {
-        UISelectionFeedbackGenerator().selectionChanged()
+        if Prefs.bool(Prefs.haptics, true) { UISelectionFeedbackGenerator().selectionChanged() }
         Task { @MainActor in
             do { try await work() } catch { client.lastError = error.localizedDescription }
         }
     }
 
     private func send() {
+        speech.stop()
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let imgs = images
         sending = true
@@ -164,6 +253,7 @@ struct SessionView: View {
 private struct ChatRow: View {
     let item: ChatItem
     let showThoughts: Bool
+    let font: Font
     var onPermission: (PermissionRequest, String?) -> Void
 
     var body: some View {
@@ -172,6 +262,7 @@ private struct ChatRow: View {
             HStack {
                 Spacer(minLength: 40)
                 Text(text)
+                    .font(font)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .foregroundStyle(.white)
@@ -185,6 +276,7 @@ private struct ChatRow: View {
             }
         case .agent(let text):
             Text(markdown(text))
+                .font(font)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
                 .frame(maxWidth: .infinity, alignment: .leading)

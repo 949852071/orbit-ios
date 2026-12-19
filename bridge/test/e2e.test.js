@@ -95,6 +95,39 @@ function waitFor(pred, ms = 8000) {
     assert.strictEqual(texts, '收到：你好。我来改一下文件。改好了。');
     assert.ok(hist.events.some((e) => e.kind === 'update' && e.update.sessionUpdate === 'tool_call_update' && e.update.status === 'completed'));
 
+    // 会话管理：重命名、置顶、归档，并写进 sessions.json
+    send({ type: 'updateSession', sessionId: sid, title: '改个名', pinned: true, archived: true, rid: 40 });
+    const upd = await next((m) => m.type === 'sessionUpdated' && m.rid === 40);
+    assert.strictEqual(upd.session.title, '改个名');
+    assert.ok(upd.session.pinned && upd.session.archived);
+    assert.strictEqual(welcome.bridge.protocol, 2);
+
+    // 文件：列目录、读文件、禁止越界
+    fs.mkdirSync(path.join(ws0, 'src'));
+    fs.writeFileSync(path.join(ws0, 'src', 'a.txt'), 'hello 世界');
+    send({ type: 'listFiles', workspace: 0, path: '', rid: 41 });
+    const ls = await next((m) => m.type === 'files' && m.rid === 41);
+    assert.ok(ls.entries.some((e) => e.name === 'src' && e.dir));
+    send({ type: 'readFile', workspace: 0, path: 'src/a.txt', rid: 42 });
+    const rf = await next((m) => m.type === 'fileContent' && m.rid === 42);
+    assert.strictEqual(rf.content, 'hello 世界');
+    send({ type: 'readFile', workspace: 0, path: '../../../../etc/hostname', rid: 43 });
+    const esc = await next((m) => m.type === 'error' && m.rid === 43);
+    assert.match(esc.message, /工作区以外|不存在/);
+
+    // 终端默认关闭
+    send({ type: 'runCommand', workspace: 0, command: 'echo hi', rid: 44 });
+    const term = await next((m) => m.type === 'error' && m.rid === 44);
+    assert.match(term.message, /allow-terminal/);
+
+    // Git：不是仓库时返回 isRepo=false
+    send({ type: 'gitChanges', workspace: 0, rid: 45 });
+    const gc = await next((m) => m.type === 'gitChanges' && m.rid === 45);
+    assert.strictEqual(typeof gc.isRepo, 'boolean');
+    await new Promise((r) => setTimeout(r, 700));
+    const meta = JSON.parse(fs.readFileSync(path.join(cfg, 'sessions.json'), 'utf8'));
+    assert.strictEqual(meta[sid].title, '改个名');
+
     // 3. 重放同一帧要被拒绝
     const frame = seal(key, { type: 'ping' });
     ws.send(frame);

@@ -36,6 +36,8 @@ final class Router: ObservableObject {
 struct RootView: View {
     enum Tab: Hashable { case machines, official, settings }
     @EnvironmentObject private var router: Router
+    @AppStorage(Prefs.theme) private var theme = "system"
+    @AppStorage(Prefs.accent) private var accent = "indigo"
 
     var body: some View {
         TabView(selection: $router.tab) {
@@ -49,12 +51,13 @@ struct RootView: View {
                 .tabItem { Label("设置", systemImage: "gearshape") }
                 .tag(Tab.settings)
         }
-        .tint(Theme.accent)
+        .tint(Prefs.accentColor(accent))
+        .preferredColorScheme(Prefs.colorScheme(theme))
     }
 }
 
 enum Theme {
-    static let accent = Color(red: 0.36, green: 0.42, blue: 0.98)
+    static var accent: Color { Prefs.accentColor(Prefs.string(Prefs.accent, "indigo")) }
     static let agentBubble = Color(.secondarySystemBackground)
-    static let userBubble = Color(red: 0.36, green: 0.42, blue: 0.98)
+    static var userBubble: Color { accent }
 }

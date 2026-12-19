@@ -13,12 +13,14 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
 const https = require('https');
 const { WebSocketServer } = require('ws');
 const { seal, Opener, b64url } = require('./crypto');
 
-const VERSION = '0.1.0';
+const VERSION = require('../package.json').version;
+// 手机和电脑之间消息格式的版本。改了不兼容的地方就加 1，App 发现不一致会提示更新。
+const PROTOCOL = 2;
 
 // ---------------------------------------------------------------- 参数
 function parseArgs(argv) {
@@ -35,6 +37,7 @@ function parseArgs(argv) {
     configDir: process.env.ORBIT_CONFIG_DIR || path.join(os.homedir(), '.orbit-bridge'),
     rotateKey: false,
     noQr: false,
+    allowTerminal: process.env.ORBIT_ALLOW_TERMINAL === '1',
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -55,6 +58,7 @@ function parseArgs(argv) {
       case '--config-dir': opts.configDir = next(); break;
       case '--rotate-key': opts.rotateKey = true; break;
       case '--no-qr': opts.noQr = true; break;
+      case '--allow-terminal': opts.allowTerminal = true; break;
       case '-v': case '--version': console.log(VERSION); process.exit(0); break;
       case '-h': case '--help': printHelp(); process.exit(0); break;
       default: die(`不认识的参数：${a}（用 --help 查看用法）`);
@@ -91,6 +95,7 @@ function printHelp() {
       --agent-cmd <命令>   启动 ACP 代理的命令（默认 "agy acp"）
       --rotate-key         换一把新的配对密钥，旧手机全部失效
       --no-qr              不在终端里画二维码，只打印配对链接
+      --allow-terminal     允许手机在工作区里直接运行终端命令（默认关闭，每次运行手机上还要确认）
   -h, --help               显示帮助`);
 }
 
@@ -287,6 +292,18 @@ class Bridge {
     this.permissions = new Map(); // requestId -> { resolve, sessionId, toolCall, options }
     this.failures = new Map(); // ip -> { count, until }
     this.agentLog = [];
+    this.runs = new Map(); // runId -> child process（手机发起的终端命令）
+    this.metaFile = path.join(opts.configDir, 'sessions.json');
+    this.meta = {};
+    try { this.meta = JSON.parse(fs.readFileSync(this.metaFile, 'utf8')) || {}; } catch (_) { this.meta = {}; }
+    for (const [sid, m] of Object.entries(this.meta)) {
+      if (m.workspace && !opts.workspaces.includes(m.workspace)) continue;
+      this.sessions.set(sid, {
+        sessionId: sid, workspace: m.workspace || null, title: m.title || '', busy: false, history: [],
+        updatedAt: m.updatedAt || Date.now(), pinned: !!m.pinned, archived: !!m.archived, preview: m.preview || '',
+        stale: true, // 桥接重启前的会话，要先 session/load 才能继续
+      });
+    }
     this.agent = new AcpAgent(opts.agentCmd, {
       onNotification: (m, p) => this.onAgentNotification(m, p),
       onRequest: (m, p) => this.onAgentRequest(m, p),
@@ -320,6 +337,13 @@ class Bridge {
       const update = params.update || {};
       if (update.sessionUpdate === 'session_info_update' && typeof update.title === 'string') {
         s.title = update.title;
+      }
+      if (update.sessionUpdate === 'agent_message_chunk' && update.content && typeof update.content.text === 'string') {
+        s.previewBuf = ((s.previewBuf || '') + update.content.text).slice(-400);
+      }
+      if (update.sessionUpdate === 'usage_update') {
+        const u = Object.assign({}, update); delete u.sessionUpdate;
+        s.usage = u;
       }
       if (update.sessionUpdate === 'current_mode_update' && update.currentModeId) {
         this.applyModeId(s, update.currentModeId);
@@ -360,10 +384,24 @@ class Bridge {
   ensureSession(sessionId, workspace) {
     let s = this.sessions.get(sessionId);
     if (!s) {
-      s = { sessionId, workspace: workspace || null, title: '', busy: false, history: [], updatedAt: Date.now() };
+      s = { sessionId, workspace: workspace || null, title: '', busy: false, history: [], updatedAt: Date.now(),
+        pinned: false, archived: false, preview: '' };
       this.sessions.set(sessionId, s);
-    } else if (workspace && !s.workspace) s.workspace = workspace;
+      this.saveMeta();
+    } else if (workspace && !s.workspace) { s.workspace = workspace; this.saveMeta(); }
     return s;
+  }
+
+  saveMeta() {
+    clearTimeout(this.metaTimer);
+    this.metaTimer = setTimeout(() => {
+      const out = {};
+      for (const s of this.sessions.values()) {
+        out[s.sessionId] = { workspace: s.workspace, title: s.title, pinned: !!s.pinned, archived: !!s.archived,
+          updatedAt: s.updatedAt, preview: s.preview || '' };
+      }
+      try { fs.writeFileSync(this.metaFile, JSON.stringify(out, null, 1), { mode: 0o600 }); } catch (_) { /* 写不进去就算了 */ }
+    }, 500);
   }
 
   record(s, event) {
@@ -396,7 +434,28 @@ class Bridge {
   }
 
   sessionSummary(s) {
-    return { sessionId: s.sessionId, workspace: s.workspace, title: s.title, busy: s.busy, updatedAt: s.updatedAt };
+    return {
+      sessionId: s.sessionId, workspace: s.workspace, title: s.title, busy: s.busy, updatedAt: s.updatedAt,
+      pinned: !!s.pinned, archived: !!s.archived, preview: s.preview || '', usage: s.usage || null, stale: !!s.stale,
+    };
+  }
+
+  // ---------- 文件、Git、终端（都限制在允许的工作区里）
+  safePath(workspace, rel) {
+    const root = fs.realpathSync(this.resolveWorkspace(workspace));
+    const target = path.resolve(root, String(rel || '.'));
+    let real;
+    try { real = fs.realpathSync(target); } catch (_) { throw new Error('文件不存在'); }
+    if (real !== root && !real.startsWith(root + path.sep)) throw new Error('不能访问工作区以外的文件');
+    return { root, real };
+  }
+
+  runGit(cwd, args) {
+    return new Promise((resolve) => {
+      execFile('git', args, { cwd, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (err, stdout) => {
+        resolve(err ? null : String(stdout));
+      });
+    });
   }
 
   // ---------- 网络
@@ -506,7 +565,7 @@ class Bridge {
         try { init = await this.agent.ensureStarted(); } catch (e) { agentError = e.message; }
         reply({
           type: 'welcome',
-          bridge: { name: this.opts.name, version: VERSION, platform: process.platform },
+          bridge: { name: this.opts.name, version: VERSION, protocol: PROTOCOL, platform: process.platform },
           agent: {
             running: this.agent.running && !!init,
             error: agentError,
@@ -515,6 +574,7 @@ class Bridge {
             authMethods: (init && init.authMethods) || [],
           },
           workspaces: this.opts.workspaces,
+          features: { terminal: !!this.opts.allowTerminal, files: true, git: true },
           sessions: [...this.sessions.values()].map((s) => this.sessionSummary(s)),
           pendingPermissions: [...this.permissions.entries()].map(([requestId, p]) => ({
             requestId, sessionId: p.sessionId, toolCall: p.toolCall || {}, options: p.options,
@@ -579,6 +639,7 @@ class Bridge {
         const s = this.ensureSession(String(msg.sessionId), cwd);
         s.history = [];
         const res = await this.agent.request('session/load', { sessionId: s.sessionId, cwd, mcpServers: [] });
+        s.stale = false;
         this.applyNewSessionResult(s, res);
         reply(Object.assign({ type: 'sessionLoaded', session: this.sessionSummary(s) }, this.sessionConfig(s)));
         return;
@@ -609,6 +670,9 @@ class Bridge {
         this.agent.request('session/prompt', { sessionId: s.sessionId, prompt: blocks })
           .then((res) => {
             s.busy = false;
+            if (s.previewBuf) { s.preview = s.previewBuf.trim().slice(-160); s.previewBuf = ''; }
+            s.updatedAt = Date.now();
+            this.saveMeta();
             const stopReason = (res && res.stopReason) || 'end_turn';
             this.record(s, { kind: 'turnEnded', stopReason });
             this.broadcast({ type: 'turnEnded', sessionId: s.sessionId, stopReason });
@@ -679,6 +743,111 @@ class Bridge {
         if (s.models) s.models = Object.assign({}, s.models, { currentModelId: String(msg.modelId) });
         reply(Object.assign({ type: 'sessionConfig', sessionId: s.sessionId }, this.sessionConfig(s)));
         this.broadcastConfig(s);
+        return;
+      }
+      case 'updateSession': {
+        const s = this.sessions.get(String(msg.sessionId));
+        if (!s) throw new Error('找不到这个会话');
+        if (typeof msg.title === 'string') {
+          s.title = msg.title.slice(0, 200);
+          const caps = (this.agent.init && this.agent.init.agentCapabilities) || {};
+          if (caps.sessionCapabilities && caps.sessionCapabilities.setTitle) {
+            this.agent.request('session/set_title', { sessionId: s.sessionId, title: s.title }).catch(() => {});
+          }
+        }
+        if (typeof msg.pinned === 'boolean') s.pinned = msg.pinned;
+        if (typeof msg.archived === 'boolean') s.archived = msg.archived;
+        this.saveMeta();
+        reply({ type: 'sessionUpdated', session: this.sessionSummary(s) });
+        this.broadcast({ type: 'sessionsChanged' });
+        return;
+      }
+      case 'listFiles': {
+        const { root, real } = this.safePath(msg.workspace, msg.path);
+        const st = fs.statSync(real);
+        if (!st.isDirectory()) throw new Error('这不是文件夹');
+        const entries = [];
+        for (const d of fs.readdirSync(real, { withFileTypes: true }).slice(0, 2000)) {
+          let size = 0; let mtime = 0; let isDir = d.isDirectory();
+          try {
+            const s2 = fs.statSync(path.join(real, d.name));
+            size = s2.size; mtime = s2.mtimeMs; isDir = s2.isDirectory();
+          } catch (_) { /* 坏链接 */ }
+          entries.push({ name: d.name, dir: isDir, size, mtime });
+        }
+        entries.sort((a, b) => (a.dir === b.dir ? a.name.localeCompare(b.name) : a.dir ? -1 : 1));
+        reply({ type: 'files', path: path.relative(root, real).split(path.sep).join('/'), entries });
+        return;
+      }
+      case 'readFile': {
+        const { root, real } = this.safePath(msg.workspace, msg.path);
+        const st = fs.statSync(real);
+        if (!st.isFile()) throw new Error('这不是文件');
+        const limit = 512 * 1024;
+        const fd = fs.openSync(real, 'r');
+        const buf = Buffer.alloc(Math.min(st.size, limit));
+        fs.readSync(fd, buf, 0, buf.length, 0);
+        fs.closeSync(fd);
+        const binary = buf.includes(0);
+        reply({
+          type: 'fileContent', path: path.relative(root, real).split(path.sep).join('/'), size: st.size,
+          truncated: st.size > limit, binary, content: binary ? '' : buf.toString('utf8'),
+        });
+        return;
+      }
+      case 'gitChanges': {
+        const cwd = fs.realpathSync(this.resolveWorkspace(msg.workspace));
+        const status = await this.runGit(cwd, ['status', '--porcelain=v1', '-uall']);
+        if (status === null) { reply({ type: 'gitChanges', isRepo: false, files: [], diff: '' }); return; }
+        const files = status.split('\n').filter(Boolean).map((l) => ({ status: l.slice(0, 2).trim(), path: l.slice(3) }));
+        let diff = (await this.runGit(cwd, ['diff', '--no-color', 'HEAD'])) || (await this.runGit(cwd, ['diff', '--no-color'])) || '';
+        const truncated = diff.length > 800 * 1024;
+        if (truncated) diff = diff.slice(0, 800 * 1024);
+        reply({ type: 'gitChanges', isRepo: true, files, diff, truncated });
+        return;
+      }
+      case 'runCommand': {
+        if (!this.opts.allowTerminal) throw new Error('电脑端没有开启终端功能（启动时加 --allow-terminal）');
+        const cwd = fs.realpathSync(this.resolveWorkspace(msg.workspace));
+        const command = String(msg.command || '').trim();
+        if (!command) throw new Error('命令是空的');
+        const runId = crypto.randomUUID();
+        console.log(`[orbit] 手机在 ${cwd} 运行命令：${command}`);
+        const isWin = process.platform === 'win32';
+        const child = isWin
+          ? spawn('powershell.exe', ['-NoProfile', '-Command', command], { cwd, windowsHide: true })
+          : spawn(process.env.SHELL || '/bin/sh', ['-lc', command], { cwd });
+        this.runs.set(runId, child);
+        const timer = setTimeout(() => child.kill(), 30 * 60 * 1000);
+        const forward = (stream) => (d) => this.broadcast({ type: 'terminalOutput', runId, stream, data: d.toString('utf8') });
+        child.stdout.on('data', forward('stdout'));
+        child.stderr.on('data', forward('stderr'));
+        child.on('error', (e) => this.broadcast({ type: 'terminalOutput', runId, stream: 'stderr', data: e.message + '\n' }));
+        child.on('close', (code, signal) => {
+          clearTimeout(timer);
+          this.runs.delete(runId);
+          this.broadcast({ type: 'terminalExit', runId, code, signal });
+        });
+        reply({ type: 'commandStarted', runId });
+        return;
+      }
+      case 'killCommand': {
+        const child = this.runs.get(String(msg.runId));
+        if (child) child.kill();
+        reply({ type: 'commandKilled', runId: msg.runId });
+        return;
+      }
+      case 'agentSettings': {
+        const file = path.join(os.homedir(), '.gemini', 'antigravity-cli', 'settings.json');
+        let settings = null;
+        try {
+          const all = JSON.parse(fs.readFileSync(file, 'utf8'));
+          settings = {};
+          for (const k of ['agentMode', 'permissions', 'model', 'modelProvider', 'sandbox']) {
+            if (all[k] !== undefined) settings[k] = all[k];
+          }
+        } catch (_) { settings = null; }
+        reply({ type: 'agentSettings', file, settings });
         return;
       }
       default:

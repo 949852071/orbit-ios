@@ -43,6 +43,23 @@ extension View {
     /// 毛玻璃卡片：iOS 26 上用系统的 Liquid Glass，更早的系统用 ultraThinMaterial。
     @ViewBuilder
     func glassCard<S: Shape>(_ shape: S, tint: Color? = nil) -> some View {
+        let style = Prefs.string(Prefs.glass, "liquid")
+        if style == "solid" {
+            self.background {
+                ZStack {
+                    shape.fill(Color(.secondarySystemBackground))
+                    if let tint { shape.fill(tint.opacity(0.18)) }
+                }
+            }
+        } else if style == "frosted" {
+            self.legacyGlass(shape, tint: tint)
+        } else {
+            self.liquidGlass(shape, tint: tint)
+        }
+    }
+
+    @ViewBuilder
+    private func liquidGlass<S: Shape>(_ shape: S, tint: Color?) -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
             if let tint {

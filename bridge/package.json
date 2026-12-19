@@ -1,6 +1,6 @@
 {
   "name": "orbit-bridge",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "电脑端桥接程序：把 Antigravity CLI 的 ACP 接口（agy acp）通过加密 WebSocket 交给 iPhone 上的 Orbit App 远程控制",
   "license": "MIT",
   "type": "commonjs",
@@ -9,7 +9,7 @@
   "engines": { "node": ">=18" },
   "scripts": {
     "start": "node src/bridge.js",
-    "test": "node test/e2e.test.js && node test/tls.test.js"
+    "test": "node test/e2e.test.js && node test/tls.test.js && node test/terminal.test.js"
   },
   "dependencies": {
     "qrcode-terminal": "^0.12.0",

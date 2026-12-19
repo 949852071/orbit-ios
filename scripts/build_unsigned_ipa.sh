@@ -6,6 +6,11 @@ cd "$(dirname "$0")/.."
 
 CONFIG="${CONFIG:-Release}"
 OUT="dist"
+# 版本号：CI 里用 GitHub 的运行编号自动递增，本地默认用时间戳，保证每次都不一样
+BUILD_NUMBER="${BUILD_NUMBER:-$(date +%Y%m%d%H%M)}"
+BASE_VERSION="${BASE_VERSION:-0.2}"
+VERSION="${VERSION:-$BASE_VERSION.$BUILD_NUMBER}"
+IPA_NAME="Orbit-${VERSION}-unsigned.ipa"
 DERIVED="build/DerivedData"
 
 if [[ "${REGENERATE:-0}" == "1" ]]; then
@@ -25,6 +30,8 @@ xcodebuild \
   CODE_SIGNING_ALLOWED=NO \
   CODE_SIGNING_REQUIRED=NO \
   CODE_SIGN_IDENTITY="" \
+  MARKETING_VERSION="$VERSION" \
+  CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
   build
 
 APP="$DERIVED/Build/Products/${CONFIG}-iphoneos/Orbit.app"
@@ -32,6 +39,9 @@ APP="$DERIVED/Build/Products/${CONFIG}-iphoneos/Orbit.app"
 
 mkdir -p "$OUT/Payload"
 cp -R "$APP" "$OUT/Payload/"
-( cd "$OUT" && rm -f Orbit-unsigned.ipa && zip -qry Orbit-unsigned.ipa Payload && rm -rf Payload )
-shasum -a 256 "$OUT/Orbit-unsigned.ipa"
-echo "完成：$OUT/Orbit-unsigned.ipa"
+( cd "$OUT" && rm -f Orbit-*-unsigned.ipa && zip -qry "$IPA_NAME" Payload && rm -rf Payload )
+shasum -a 256 "$OUT/$IPA_NAME"
+echo "完成：$OUT/$IPA_NAME（版本 $VERSION，构建号 $BUILD_NUMBER）"
+if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+  { echo "version=$VERSION"; echo "ipa=$OUT/$IPA_NAME"; } >> "$GITHUB_OUTPUT"
+fi

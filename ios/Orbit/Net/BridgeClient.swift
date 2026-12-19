@@ -14,6 +14,11 @@ struct SessionSummary: Identifiable, Hashable {
     var title: String
     var busy: Bool
     var updatedAt: Date
+    var pinned: Bool = false
+    var archived: Bool = false
+    var preview: String = ""
+    var usage: JSONValue?
+    var stale: Bool = false
 
     init(_ v: JSONValue) {
         sessionId = v["sessionId"]?.string ?? ""
@@ -23,6 +28,11 @@ struct SessionSummary: Identifiable, Hashable {
         if let ms = v["updatedAt"]?.double { updatedAt = Date(timeIntervalSince1970: ms / 1000) }
         else if let s = v["updatedAt"]?.string, let d = ISO8601DateFormatter().date(from: s) { updatedAt = d }
         else { updatedAt = Date() }
+        pinned = v["pinned"]?.bool ?? false
+        archived = v["archived"]?.bool ?? false
+        preview = v["preview"]?.string ?? ""
+        if let u = v["usage"], !u.isNull { usage = u }
+        stale = v["stale"]?.bool ?? false
     }
 
     var displayTitle: String {
@@ -63,6 +73,13 @@ final class BridgeClient: ObservableObject {
     @Published private(set) var sessionConfigs: [String: SessionConfig] = [:]
     @Published var lastError: String?
     @Published var needsLogin = false
+    @Published private(set) var terminalEnabled = false
+    @Published private(set) var versionWarning: String?
+    @Published private(set) var lastSeen: [String: Double] = [:]
+    @Published private(set) var terminalRuns: [String: TerminalRun] = [:]
+
+    /// 这个 App 说的消息格式版本，和 bridge.js 里的 PROTOCOL 对应。
+    static let expectedProtocol = 2
 
     private(set) var wantsConnection = false
     private let envelope: Envelope
@@ -76,7 +93,10 @@ final class BridgeClient: ObservableObject {
     init(machine: Machine, keyData: Data) {
         self.machine = machine
         self.envelope = Envelope(keyData: keyData)
+        if let d = UserDefaults.standard.dictionary(forKey: lastSeenKey) as? [String: Double] { lastSeen = d }
     }
+
+    private var lastSeenKey: String { "orbit.lastSeen.\(machine.id.uuidString)" }
 
     // MARK: - 连接
 
@@ -274,6 +294,17 @@ final class BridgeClient: ObservableObject {
                let i = sessions.firstIndex(where: { $0.sessionId == sid }) {
                 sessions[i].title = title
             }
+            if u["sessionUpdate"]?.string == "usage_update", let i = sessions.firstIndex(where: { $0.sessionId == sid }) {
+                sessions[i].usage = u
+            }
+            if let i = sessions.firstIndex(where: { $0.sessionId == sid }) { sessions[i].updatedAt = Date() }
+        case "terminalOutput":
+            guard let id = msg["runId"]?.string else { return }
+            terminalRuns[id, default: TerminalRun(command: "")].output += msg["data"]?.string ?? ""
+        case "terminalExit":
+            guard let id = msg["runId"]?.string else { return }
+            terminalRuns[id, default: TerminalRun(command: "")].running = false
+            terminalRuns[id]?.exitCode = msg["code"]?.int
         case "sessionConfig":
             if let sid = msg["sessionId"]?.string { sessionConfigs[sid] = SessionConfig(msg) }
         case "turnStarted":
@@ -284,12 +315,19 @@ final class BridgeClient: ObservableObject {
             let reason = msg["stopReason"]?.string ?? "end_turn"
             transcripts[sid, default: Transcript()].turnEnded(reason, message: msg["message"]?.string)
             if reason == "error", Self.looksLikeAuthError(msg) { needsLogin = true }
-            Notifier.shared.notify(title: machine.name, body: reason == "end_turn" ? "代理完成了这一轮，等你看结果" : "这一轮结束：\(reason)")
+            if Prefs.bool(Prefs.notify, true) {
+                Notifier.shared.notify(title: machine.name, body: reason == "end_turn" ? "代理完成了这一轮，等你看结果" : "这一轮结束：\(reason)")
+            }
+            if reason == "end_turn", Prefs.bool(Prefs.speakReplies, false), let last = lastAgentText(sid) {
+                Speaker.shared.speak(last, locale: Prefs.string(Prefs.voiceLocale, "zh-CN"))
+            }
         case "permissionRequest":
             guard let p = PermissionRequest(msg) else { return }
             if !pendingPermissions.contains(where: { $0.requestId == p.requestId }) { pendingPermissions.append(p) }
             transcripts[p.sessionId, default: Transcript()].addPermission(p)
-            Notifier.shared.notify(title: machine.name, body: "代理请求批准：\(p.toolTitle)")
+            if Prefs.bool(Prefs.notify, true) {
+                Notifier.shared.notify(title: machine.name, body: "代理请求批准：\(p.toolTitle)")
+            }
         case "permissionResolved":
             guard let rid = msg["requestId"]?.string else { return }
             let p = pendingPermissions.first { $0.requestId == rid }
@@ -310,6 +348,15 @@ final class BridgeClient: ObservableObject {
 
     private func applyWelcome(_ w: JSONValue) {
         bridgeVersion = w["bridge"]?["version"]?.string ?? ""
+        terminalEnabled = w["features"]?["terminal"]?.bool ?? false
+        let proto = w["bridge"]?["protocol"]?.int ?? 1
+        if proto < Self.expectedProtocol {
+            versionWarning = "电脑端桥接程序是旧版（\(bridgeVersion.isEmpty ? "未知版本" : bridgeVersion)）。请在电脑上 git pull 后重启，否则部分功能用不了。"
+        } else if proto > Self.expectedProtocol {
+            versionWarning = "电脑端桥接程序比这个 App 新（\(bridgeVersion)），请安装最新的 IPA。"
+        } else {
+            versionWarning = nil
+        }
         let agent = w["agent"]
         agentRunning = agent?["running"]?.bool ?? false
         agentError = agent?["error"]?.string
@@ -348,6 +395,12 @@ final class BridgeClient: ObservableObject {
         transcripts[s.sessionId] = Transcript()
         sessionConfigs[s.sessionId] = SessionConfig(r)
         needsLogin = false
+        markSeen(s.sessionId)
+        let preferred = Prefs.string(Prefs.defaultMode, "")
+        if !preferred.isEmpty, let cfg = sessionConfigs[s.sessionId], cfg.currentMode != preferred,
+           cfg.modeChoices.contains(where: { $0.value == preferred }) {
+            try? await setMode(preferred, for: s.sessionId)
+        }
         return s
     }
 
@@ -398,6 +451,89 @@ final class BridgeClient: ObservableObject {
         }
         try await call(.object(msg), timeout: 60)
         busySessions.insert(sessionId)
+    }
+
+    // MARK: - 会话管理
+
+    func isUnread(_ s: SessionSummary) -> Bool {
+        guard !busySessions.contains(s.sessionId) else { return false }
+        guard let seen = lastSeen[s.sessionId] else { return false }
+        return s.updatedAt.timeIntervalSince1970 > seen + 1
+    }
+
+    func markSeen(_ sessionId: String) {
+        lastSeen[sessionId] = Date().timeIntervalSince1970
+        UserDefaults.standard.set(lastSeen, forKey: lastSeenKey)
+    }
+
+    func markUnread(_ sessionId: String) {
+        lastSeen[sessionId] = 0
+        UserDefaults.standard.set(lastSeen, forKey: lastSeenKey)
+    }
+
+    func updateSession(_ sessionId: String, title: String? = nil, pinned: Bool? = nil, archived: Bool? = nil) async throws {
+        var msg: [String: JSONValue] = ["type": "updateSession", "sessionId": .string(sessionId)]
+        if let title { msg["title"] = .string(title) }
+        if let pinned { msg["pinned"] = .bool(pinned) }
+        if let archived { msg["archived"] = .bool(archived) }
+        let r = try await call(.object(msg))
+        let s = SessionSummary(r["session"] ?? .null)
+        if let i = sessions.firstIndex(where: { $0.sessionId == sessionId }) { sessions[i] = s }
+    }
+
+    func lastAgentText(_ sessionId: String) -> String? {
+        for item in (transcripts[sessionId]?.items ?? []).reversed() {
+            if case .agent(let t) = item.kind { return t }
+        }
+        return nil
+    }
+
+    func conversationText(_ sessionId: String) -> String {
+        var lines: [String] = []
+        for item in transcripts[sessionId]?.items ?? [] {
+            switch item.kind {
+            case .user(let t): lines.append("我：\(t)")
+            case .agent(let t): lines.append("代理：\(t)")
+            case .tool(let info): lines.append("【\(info.title)】\(info.status)")
+            case .notice(let t): lines.append("（\(t)）")
+            default: break
+            }
+        }
+        return lines.joined(separator: "\n\n")
+    }
+
+    // MARK: - 文件、改动、终端
+
+    func listFiles(workspace: String, path: String) async throws -> [FileEntry] {
+        let r = try await call(["type": "listFiles", "workspace": .string(workspace), "path": .string(path)])
+        return (r["entries"]?.array ?? []).map(FileEntry.init)
+    }
+
+    func readFile(workspace: String, path: String) async throws -> FileContent {
+        let r = try await call(["type": "readFile", "workspace": .string(workspace), "path": .string(path)])
+        return FileContent(r)
+    }
+
+    func gitChanges(workspace: String) async throws -> GitChanges {
+        let r = try await call(["type": "gitChanges", "workspace": .string(workspace)], timeout: 60)
+        return GitChanges(r)
+    }
+
+    func runCommand(_ command: String, workspace: String) async throws -> String {
+        let r = try await call(["type": "runCommand", "workspace": .string(workspace), "command": .string(command)])
+        guard let id = r["runId"]?.string else { throw BridgeError(message: "电脑没有返回运行编号") }
+        terminalRuns[id] = TerminalRun(command: command)
+        return id
+    }
+
+    func killCommand(_ runId: String) async {
+        _ = try? await call(["type": "killCommand", "runId": .string(runId)])
+    }
+
+    func agentSettings() async throws -> (file: String, settings: JSONValue?) {
+        let r = try await call(["type": "agentSettings"])
+        let s = r["settings"]
+        return (r["file"]?.string ?? "", (s?.isNull ?? true) ? nil : s)
     }
 
     // MARK: - 审批模式和模型
