@@ -21,7 +21,28 @@ rl.on('line', async (line) => {
       return reply({ protocolVersion: 1, agentInfo: { name: 'mock-agent', title: 'Mock Agent', version: '0.0.1' },
         agentCapabilities: { loadSession: false, promptCapabilities: { image: true } }, authMethods: [{ id: 'google', name: 'Google 账号' }] });
     case 'authenticate': return reply({});
-    case 'session/new': return reply({ sessionId: 'sess_' + Math.random().toString(36).slice(2, 8) });
+    case 'session/new': return reply({
+      sessionId: 'sess_' + Math.random().toString(36).slice(2, 8),
+      modes: { currentModeId: 'default', availableModes: [
+        { id: 'default', name: 'Default' }, { id: 'accept-edits', name: 'Accept edits' }, { id: 'plan', name: 'Plan' }] },
+      configOptions: [
+        { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'default',
+          options: [{ value: 'default', name: 'Default' }, { value: 'accept-edits', name: 'Accept edits' }, { value: 'plan', name: 'Plan' }] },
+        { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'm-fast',
+          options: [{ value: 'm-fast', name: 'Fast' }, { value: 'm-big', name: 'Big' }] },
+      ],
+    });
+    case 'session/set_mode':
+      update(m.params.sessionId, { sessionUpdate: 'current_mode_update', currentModeId: m.params.modeId });
+      return reply({});
+    case 'session/set_config_option':
+      return reply({ configOptions: [
+        { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'default', options: [{ value: 'default', name: 'Default' }] },
+        { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: m.params.value,
+          options: [{ value: 'm-fast', name: 'Fast' }, { value: 'm-big', name: 'Big' }] },
+        { id: 'effort', name: 'Thinking', category: 'thought_level', type: 'select', currentValue: 'low',
+          options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }] },
+      ] });
     case 'session/cancel': cancelled.add(m.params.sessionId); return;
     case 'session/prompt': {
       const sid = m.params.sessionId;

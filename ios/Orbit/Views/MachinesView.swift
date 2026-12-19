@@ -16,6 +16,7 @@ struct MachinesView: View {
                     List {
                         ForEach(store.machines) { m in
                             NavigationLink(value: m) { MachineRow(machine: m) }
+                                .listRowBackground(GlassRowBackground())
                         }
                         .onDelete { idx in
                             let doomed = idx.map { store.machines[$0] }
@@ -24,6 +25,7 @@ struct MachinesView: View {
                     }
                 }
             }
+            .orbitScreen()
             .navigationTitle("我的电脑")
             .navigationDestination(for: Machine.self) { m in
                 if let c = store.client(for: m) {

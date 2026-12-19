@@ -30,6 +30,36 @@ jobs:
           bash -n start-bridge.sh
           ORBIT_AGENT_CMD="node bridge/test/mock-agent.js" bash start-bridge.sh --check
 
+  windows-test:
+    name: Windows 上的桥接程序和一键脚本
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 桥接程序测试
+        working-directory: bridge
+        run: |
+          npm install --no-audit --no-fund
+          npm test
+      - name: 一键脚本检查（Windows PowerShell 5.1）
+        shell: powershell
+        run: |
+          $env:ORBIT_AGENT_CMD = "node `"$PWD\bridge\test\mock-agent.js`""
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\start-bridge.ps1 -Check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: 一键脚本在没有 Node 的情况下自己装 Node（PowerShell 7）
+        shell: pwsh
+        run: |
+          $env:ORBIT_AGENT_CMD = "node bridge\test\mock-agent.js"
+          $env:ORBIT_CONFIG_DIR = "$env:RUNNER_TEMP\orbit-cfg"
+          $env:PATH = ($env:PATH -split ';' | Where-Object { -not (Test-Path (Join-Path $_ 'node.exe')) }) -join ';'
+          Remove-Item -Recurse -Force bridge\node_modules -ErrorAction SilentlyContinue
+          pwsh -NoProfile -File .\start-bridge.ps1 -Check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path "$env:ORBIT_CONFIG_DIR\node\node.exe")) { throw 'Node 没装上' }
+
   installer-test:
     name: 一键脚本在干净的 Ubuntu 上安装
     runs-on: ubuntu-latest

@@ -15,8 +15,18 @@ struct SessionView: View {
     private var items: [ChatItem] { client.transcripts[session.sessionId]?.items ?? [] }
     private var isBusy: Bool { client.busySessions.contains(session.sessionId) }
 
+    private var config: SessionConfig { client.sessionConfigs[session.sessionId] ?? SessionConfig() }
+
     var body: some View {
         VStack(spacing: 0) {
+            if !config.isEmpty {
+                SessionControlBar(
+                    config: config,
+                    onMode: { v in change { try await client.setMode(v, for: session.sessionId) } },
+                    onModel: { v in change { try await client.setModel(v, for: session.sessionId) } },
+                    onOption: { opt, v in change { try await client.setOption(opt.id, value: v, for: session.sessionId) } }
+                )
+            }
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
@@ -47,9 +57,9 @@ struct SessionView: View {
                 }
                 .onAppear { proxy.scrollTo("bottom", anchor: .bottom) }
             }
-            Divider()
             composer
         }
+        .background(OrbitBackground())
         .navigationTitle(session.displayTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -99,7 +109,7 @@ struct SessionView: View {
                 }
                 TextField(isBusy ? "代理在工作，可以先打好下一条" : "让代理做点什么…", text: $draft, axis: .vertical)
                     .lineLimit(1...6)
-                    .textFieldStyle(.roundedBorder)
+                    .padding(.vertical, 6)
                     .focused($inputFocused)
                 if isBusy {
                     Button {
@@ -117,10 +127,19 @@ struct SessionView: View {
                     .accessibilityLabel("发送")
                 }
             }
-            .padding(.horizontal)
+            .padding(.horizontal, 12)
             .padding(.vertical, 8)
+            .glassCard(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .padding(.horizontal, 10)
+            .padding(.bottom, 6)
         }
-        .background(.bar)
+    }
+
+    private func change(_ work: @escaping () async throws -> Void) {
+        UISelectionFeedbackGenerator().selectionChanged()
+        Task { @MainActor in
+            do { try await work() } catch { client.lastError = error.localizedDescription }
+        }
     }
 
     private func send() {
@@ -153,16 +172,23 @@ private struct ChatRow: View {
             HStack {
                 Spacer(minLength: 40)
                 Text(text)
-                    .padding(10)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
                     .foregroundStyle(.white)
-                    .background(Theme.userBubble, in: RoundedRectangle(cornerRadius: 14))
+                    .background(
+                        LinearGradient(colors: [Theme.userBubble, Color(red: 0.55, green: 0.38, blue: 0.98)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing),
+                        in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    )
+                    .shadow(color: Theme.userBubble.opacity(0.35), radius: 8, y: 3)
                     .textSelection(.enabled)
             }
         case .agent(let text):
             Text(markdown(text))
-                .padding(10)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.agentBubble, in: RoundedRectangle(cornerRadius: 14))
+                .glassCard(RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .textSelection(.enabled)
         case .thought(let text):
             if showThoughts {
@@ -185,13 +211,14 @@ private struct ChatRow: View {
                     }
                 }
             }
-            .padding(10)
+            .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(.tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+            .glassCard(RoundedRectangle(cornerRadius: 16, style: .continuous))
         case .permission(let req, let chosen, let resolved):
             PermissionCard(request: req, resolved: resolved, chosen: chosen) { onPermission(req, $0) }
-                .padding(10)
-                .background(Color.orange.opacity(resolved ? 0.06 : 0.15), in: RoundedRectangle(cornerRadius: 12))
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .glassCard(RoundedRectangle(cornerRadius: 16, style: .continuous), tint: resolved ? nil : .orange)
         case .notice(let text):
             Text(text)
                 .font(.caption)
@@ -234,9 +261,9 @@ private struct ToolRow: View {
                 ForEach(info.diffs, id: \.self) { d in DiffView(diff: d) }
             }
         }
-        .padding(8)
+        .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+        .glassCard(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     @ViewBuilder private var statusIcon: some View {

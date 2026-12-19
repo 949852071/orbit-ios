@@ -14,15 +14,19 @@ struct MachineDetailView: View {
 
     var body: some View {
         List {
-            statusSection
-            if client.state == .connected {
-                loginSection
-                if !client.pendingPermissions.isEmpty { approvalsSection }
-                newSessionSection
-                sessionsSection
-                toolsSection
+            Group {
+                statusSection
+                if client.state == .connected {
+                    loginSection
+                    if !client.pendingPermissions.isEmpty { approvalsSection }
+                    newSessionSection
+                    sessionsSection
+                    toolsSection
+                }
             }
+            .listRowBackground(GlassRowBackground())
         }
+        .orbitScreen()
         .navigationTitle(client.machine.name)
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { try? await client.refreshSessions() }

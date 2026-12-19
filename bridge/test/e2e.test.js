@@ -62,6 +62,19 @@ function waitFor(pred, ms = 8000) {
     send({ type: 'newSession', workspace: 0, rid: 3 });
     const created = await next((m) => m.type === 'sessionCreated');
     const sid = created.session.sessionId;
+    assert.strictEqual(created.modes.currentModeId, 'default');
+    assert.strictEqual(created.configOptions.find((o) => o.category === 'model').currentValue, 'm-fast');
+
+    // 切换审批模式和模型
+    send({ type: 'setMode', sessionId: sid, modeId: 'accept-edits', rid: 31 });
+    const afterMode = await next((m) => m.type === 'sessionConfig' && m.rid === 31);
+    assert.strictEqual(afterMode.modes.currentModeId, 'accept-edits');
+    assert.strictEqual(afterMode.configOptions.find((o) => o.category === 'mode').currentValue, 'accept-edits');
+    send({ type: 'setConfigOption', sessionId: sid, configId: 'model', value: 'm-big', rid: 32 });
+    const afterModel = await next((m) => m.type === 'sessionConfig' && m.rid === 32);
+    assert.strictEqual(afterModel.configOptions.find((o) => o.category === 'model').currentValue, 'm-big');
+    assert.ok(afterModel.configOptions.some((o) => o.category === 'thought_level'));
+    inbox.length = 0; // 丢掉广播副本
 
     // 不在白名单的目录要被拒绝
     send({ type: 'newSession', workspace: '/etc', rid: 4 });

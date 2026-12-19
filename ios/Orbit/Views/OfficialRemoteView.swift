@@ -14,6 +14,7 @@ struct OfficialRemoteView: View {
     var body: some View {
         NavigationStack {
             List {
+                Group {
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("官方远程控制").font(.headline)
@@ -43,7 +44,10 @@ struct OfficialRemoteView: View {
                     LabeledContent("我的电脑", value: "经 orbit-bridge 开的会话")
                     LabeledContent("官方网页", value: "agy --remote-control 开的会话")
                 }
+                }
+                .listRowBackground(GlassRowBackground())
             }
+            .orbitScreen()
             .navigationTitle("官方网页")
             .sheet(isPresented: $showSafari) {
                 if let url { SafariView(url: url).ignoresSafeArea() }

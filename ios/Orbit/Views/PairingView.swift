@@ -41,6 +41,7 @@ struct PairingView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            .orbitScreen()
             .navigationTitle("添加电脑")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

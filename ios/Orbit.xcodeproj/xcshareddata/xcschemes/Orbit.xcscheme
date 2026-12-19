@@ -14,7 +14,7 @@
             buildForAnalyzing = "YES">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "A2D048CECFA3517CC5A605D5"
+               BlueprintIdentifier = "8DB75F3B559CBF9BAC056EBA"
                BuildableName = "Orbit.app"
                BlueprintName = "Orbit"
                ReferencedContainer = "container:Orbit.xcodeproj">
@@ -30,7 +30,7 @@
       <MacroExpansion>
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "A2D048CECFA3517CC5A605D5"
+            BlueprintIdentifier = "8DB75F3B559CBF9BAC056EBA"
             BuildableName = "Orbit.app"
             BlueprintName = "Orbit"
             ReferencedContainer = "container:Orbit.xcodeproj">
@@ -53,7 +53,7 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "A2D048CECFA3517CC5A605D5"
+            BlueprintIdentifier = "8DB75F3B559CBF9BAC056EBA"
             BuildableName = "Orbit.app"
             BlueprintName = "Orbit"
             ReferencedContainer = "container:Orbit.xcodeproj">
@@ -70,7 +70,7 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "A2D048CECFA3517CC5A605D5"
+            BlueprintIdentifier = "8DB75F3B559CBF9BAC056EBA"
             BuildableName = "Orbit.app"
             BlueprintName = "Orbit"
             ReferencedContainer = "container:Orbit.xcodeproj">

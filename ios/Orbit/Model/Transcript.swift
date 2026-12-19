@@ -131,7 +131,7 @@ struct Transcript {
                 items.append(ChatItem(id: "plan-\(UUID().uuidString)", kind: .plan(entries)))
             }
         case "current_mode_update":
-            if let m = u["currentModeId"]?.string { notice("模式切换为 \(m)") }
+            if let m = u["currentModeId"]?.string { notice("审批模式：\(ModeLabel.title(m))") }
         case "notice":
             notice(Self.text(of: u["content"]).isEmpty ? (u["message"]?.string ?? "提示") : Self.text(of: u["content"]))
         default:

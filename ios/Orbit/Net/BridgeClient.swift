@@ -60,6 +60,7 @@ final class BridgeClient: ObservableObject {
     @Published private(set) var transcripts: [String: Transcript] = [:]
     @Published private(set) var busySessions: Set<String> = []
     @Published private(set) var pendingPermissions: [PermissionRequest] = []
+    @Published private(set) var sessionConfigs: [String: SessionConfig] = [:]
     @Published var lastError: String?
     @Published var needsLogin = false
 
@@ -273,6 +274,8 @@ final class BridgeClient: ObservableObject {
                let i = sessions.firstIndex(where: { $0.sessionId == sid }) {
                 sessions[i].title = title
             }
+        case "sessionConfig":
+            if let sid = msg["sessionId"]?.string { sessionConfigs[sid] = SessionConfig(msg) }
         case "turnStarted":
             if let sid = msg["sessionId"]?.string { busySessions.insert(sid) }
         case "turnEnded":
@@ -343,6 +346,7 @@ final class BridgeClient: ObservableObject {
         let s = SessionSummary(r["session"] ?? .null)
         if !sessions.contains(where: { $0.sessionId == s.sessionId }) { sessions.insert(s, at: 0) }
         transcripts[s.sessionId] = Transcript()
+        sessionConfigs[s.sessionId] = SessionConfig(r)
         needsLogin = false
         return s
     }
@@ -353,7 +357,8 @@ final class BridgeClient: ObservableObject {
         transcripts[s.sessionId] = t
         var msg: JSONValue = ["type": "loadSession", "sessionId": .string(s.sessionId)]
         if let w = s.workspace, var o = msg.object { o["workspace"] = .string(w); msg = .object(o) }
-        try await call(msg, timeout: 120)
+        let r = try await call(msg, timeout: 120)
+        sessionConfigs[s.sessionId] = SessionConfig(r)
         if !sessions.contains(where: { $0.sessionId == s.sessionId }) { sessions.insert(s, at: 0) }
         remoteSessions.removeAll { $0.sessionId == s.sessionId }
     }
@@ -379,6 +384,8 @@ final class BridgeClient: ObservableObject {
         // 还没处理的审批，保持可点
         for p in pendingPermissions where p.sessionId == sessionId { t.addPermission(p) }
         transcripts[sessionId] = t
+        let cfg = SessionConfig(r)
+        if !cfg.isEmpty || sessionConfigs[sessionId] == nil { sessionConfigs[sessionId] = cfg }
         if r["busy"]?.bool == true { busySessions.insert(sessionId) } else { busySessions.remove(sessionId) }
     }
 
@@ -391,6 +398,38 @@ final class BridgeClient: ObservableObject {
         }
         try await call(.object(msg), timeout: 60)
         busySessions.insert(sessionId)
+    }
+
+    // MARK: - 审批模式和模型
+
+    func setMode(_ value: String, for sessionId: String) async throws {
+        let cfg = sessionConfigs[sessionId] ?? SessionConfig()
+        let r: JSONValue
+        if let configId = cfg.modeConfigId {
+            r = try await call(["type": "setConfigOption", "sessionId": .string(sessionId),
+                                "configId": .string(configId), "value": .string(value)])
+        } else {
+            r = try await call(["type": "setMode", "sessionId": .string(sessionId), "modeId": .string(value)])
+        }
+        sessionConfigs[sessionId] = SessionConfig(r)
+    }
+
+    func setModel(_ value: String, for sessionId: String) async throws {
+        let cfg = sessionConfigs[sessionId] ?? SessionConfig()
+        let r: JSONValue
+        if let configId = cfg.modelConfigId {
+            r = try await call(["type": "setConfigOption", "sessionId": .string(sessionId),
+                                "configId": .string(configId), "value": .string(value)])
+        } else {
+            r = try await call(["type": "setModel", "sessionId": .string(sessionId), "modelId": .string(value)])
+        }
+        sessionConfigs[sessionId] = SessionConfig(r)
+    }
+
+    func setOption(_ configId: String, value: String, for sessionId: String) async throws {
+        let r = try await call(["type": "setConfigOption", "sessionId": .string(sessionId),
+                                "configId": .string(configId), "value": .string(value)])
+        sessionConfigs[sessionId] = SessionConfig(r)
     }
 
     func cancel(_ sessionId: String) async {

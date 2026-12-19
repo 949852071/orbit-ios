@@ -160,11 +160,11 @@ class AcpAgent {
   async _start() {
     const [cmd, ...args] = splitCommand(this.cmdline);
     if (!cmd) throw new Error('agent 命令为空');
-    const proc = spawn(cmd, args, {
-      stdio: ['pipe', 'pipe', 'pipe'],
-      shell: process.platform === 'win32', // Windows 上 agy 可能是 .cmd
-      env: process.env,
-    });
+    // Windows 上 agy 可能是 .cmd/.ps1 包装，交给 cmd.exe 解析整条命令（引号由调用方写好）
+    const isWin = process.platform === 'win32';
+    const proc = isWin
+      ? spawn(this.cmdline, [], { stdio: ['pipe', 'pipe', 'pipe'], shell: true, env: process.env, windowsHide: true })
+      : spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'], env: process.env });
     this.proc = proc;
     this.buffer = '';
     proc.stdout.setEncoding('utf8');
@@ -321,6 +321,14 @@ class Bridge {
       if (update.sessionUpdate === 'session_info_update' && typeof update.title === 'string') {
         s.title = update.title;
       }
+      if (update.sessionUpdate === 'current_mode_update' && update.currentModeId) {
+        this.applyModeId(s, update.currentModeId);
+        this.broadcastConfig(s);
+      }
+      if (update.sessionUpdate === 'config_option_update' && Array.isArray(update.configOptions)) {
+        s.configOptions = update.configOptions;
+        this.broadcastConfig(s);
+      }
       this.record(s, { kind: 'update', update });
       this.broadcast({ type: 'update', sessionId: s.sessionId, update });
     } else {
@@ -363,6 +371,28 @@ class Bridge {
     s.history.push(event);
     if (s.history.length > 3000) s.history.splice(0, s.history.length - 3000);
     s.updatedAt = event.at;
+  }
+
+  applyModeId(s, modeId) {
+    if (s.modes) s.modes = Object.assign({}, s.modes, { currentModeId: modeId });
+    if (Array.isArray(s.configOptions)) {
+      s.configOptions = s.configOptions.map((o) => (o.category === 'mode' ? Object.assign({}, o, { currentValue: modeId }) : o));
+    }
+  }
+
+  applyNewSessionResult(s, res) {
+    if (!res) return;
+    if (res.modes) s.modes = res.modes;
+    if (Array.isArray(res.configOptions)) s.configOptions = res.configOptions;
+    if (res.models) s.models = res.models;
+  }
+
+  sessionConfig(s) {
+    return { modes: s.modes || null, configOptions: s.configOptions || null, models: s.models || null };
+  }
+
+  broadcastConfig(s) {
+    this.broadcast(Object.assign({ type: 'sessionConfig', sessionId: s.sessionId }, this.sessionConfig(s)));
   }
 
   sessionSummary(s) {
@@ -538,8 +568,8 @@ class Bridge {
         const cwd = this.resolveWorkspace(msg.workspace);
         const res = await this.agent.request('session/new', { cwd, mcpServers: [] });
         const s = this.ensureSession(res.sessionId, cwd);
-        s.modes = res.modes; s.configOptions = res.configOptions;
-        reply({ type: 'sessionCreated', session: this.sessionSummary(s), modes: res.modes || null, configOptions: res.configOptions || null });
+        this.applyNewSessionResult(s, res);
+        reply(Object.assign({ type: 'sessionCreated', session: this.sessionSummary(s) }, this.sessionConfig(s)));
         this.broadcast({ type: 'sessionsChanged' });
         return;
       }
@@ -549,13 +579,14 @@ class Bridge {
         const s = this.ensureSession(String(msg.sessionId), cwd);
         s.history = [];
         const res = await this.agent.request('session/load', { sessionId: s.sessionId, cwd, mcpServers: [] });
-        reply({ type: 'sessionLoaded', session: this.sessionSummary(s), modes: (res && res.modes) || null });
+        this.applyNewSessionResult(s, res);
+        reply(Object.assign({ type: 'sessionLoaded', session: this.sessionSummary(s) }, this.sessionConfig(s)));
         return;
       }
       case 'history': {
         const s = this.sessions.get(String(msg.sessionId));
         if (!s) throw new Error('找不到这个会话');
-        reply({ type: 'history', sessionId: s.sessionId, events: s.history, busy: s.busy });
+        reply(Object.assign({ type: 'history', sessionId: s.sessionId, events: s.history, busy: s.busy }, this.sessionConfig(s)));
         return;
       }
       case 'prompt': {
@@ -620,8 +651,34 @@ class Bridge {
       }
       case 'setMode': {
         await this.agent.ensureStarted();
-        await this.agent.request('session/set_mode', { sessionId: String(msg.sessionId), modeId: String(msg.modeId) });
-        reply({ type: 'modeSet', sessionId: msg.sessionId, modeId: msg.modeId });
+        const s = this.sessions.get(String(msg.sessionId));
+        if (!s) throw new Error('找不到这个会话');
+        await this.agent.request('session/set_mode', { sessionId: s.sessionId, modeId: String(msg.modeId) });
+        this.applyModeId(s, String(msg.modeId));
+        reply(Object.assign({ type: 'sessionConfig', sessionId: s.sessionId }, this.sessionConfig(s)));
+        this.broadcastConfig(s);
+        return;
+      }
+      case 'setConfigOption': {
+        await this.agent.ensureStarted();
+        const s = this.sessions.get(String(msg.sessionId));
+        if (!s) throw new Error('找不到这个会话');
+        const params = { sessionId: s.sessionId, configId: String(msg.configId), value: msg.value };
+        if (typeof msg.value === 'boolean') params.type = 'boolean';
+        const res = await this.agent.request('session/set_config_option', params);
+        if (res && Array.isArray(res.configOptions)) s.configOptions = res.configOptions;
+        reply(Object.assign({ type: 'sessionConfig', sessionId: s.sessionId }, this.sessionConfig(s)));
+        this.broadcastConfig(s);
+        return;
+      }
+      case 'setModel': {
+        await this.agent.ensureStarted();
+        const s = this.sessions.get(String(msg.sessionId));
+        if (!s) throw new Error('找不到这个会话');
+        await this.agent.request('session/set_model', { sessionId: s.sessionId, modelId: String(msg.modelId) });
+        if (s.models) s.models = Object.assign({}, s.models, { currentModelId: String(msg.modelId) });
+        reply(Object.assign({ type: 'sessionConfig', sessionId: s.sessionId }, this.sessionConfig(s)));
+        this.broadcastConfig(s);
         return;
       }
       default:

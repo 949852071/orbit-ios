@@ -15,6 +15,7 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Group {
                 Section("官方网页地址") {
                     TextField("https://…", text: $officialURL)
                         .keyboardType(.URL)
@@ -40,7 +41,10 @@ struct SettingsView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
+                }
+                .listRowBackground(GlassRowBackground())
             }
+            .orbitScreen()
             .navigationTitle("设置")
             .confirmationDialog("删除所有配对？", isPresented: $confirmClear, titleVisibility: .visible) {
                 Button("删除", role: .destructive) { store.removeAll() }

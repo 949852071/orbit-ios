@@ -33,6 +33,8 @@ iPhone (Orbit App)  ──加密 WebSocket──►  电脑 (orbit-bridge)  ─�
 - 发送文字，代理支持时还能发截图
 - 从手机触发电脑上的 Antigravity 账号登录和退出
 - 查看代理日志、重启代理
+- 在会话里切换审批模式、模型和思考强度
+- 毛玻璃界面，iOS 26 上用系统的 Liquid Glass
 - 「官方网页」页：打开官方 Remote Control 网页并登录（配合 `agy --remote-control`）
 
 ## 目录
@@ -42,13 +44,14 @@ iPhone (Orbit App)  ──加密 WebSocket──►  电脑 (orbit-bridge)  ─�
 | `ios/Orbit.xcodeproj` | Xcode 工程，直接双击打开 |
 | `ios/Orbit/` | SwiftUI 源码（iOS 17+） |
 | `start-bridge.sh` | Linux 一键安装并启动电脑端 |
+| `start-bridge.ps1` / `start-bridge.cmd` | Windows 一键安装并启动电脑端 |
 | `bridge/` | 电脑端桥接程序（Node.js 18+） |
 | `scripts/build_unsigned_ipa.sh` | 在 Mac 上打未签名 IPA |
 | `.github/workflows/build-ipa.yml` | GitHub Actions：用 macOS 机器自动打 IPA |
 | `tools/gen_xcodeproj.rb` | 重新生成 Xcode 工程（加删源文件后用） |
 | `docs/protocol.md` | 手机和桥接程序之间的消息格式 |
 
-## 第一步：电脑端（Linux 一键脚本）
+## 第一步（Linux）：一键脚本
 
 在要被控制的 Linux 电脑上运行：
 
@@ -83,6 +86,39 @@ git clone https://github.com/949852071/orbit-ios.git && bash orbit-ios/start-bri
 配对密钥存在 `~/.orbit-bridge/pairing.key`（权限 600）。不要把 8765 端口直接映射到公网，出门用 Tailscale 这类私有网络。
 
 想让它常驻，可以用 tmux 或 systemd 跑这个脚本。
+
+## 第一步（Windows）：一键脚本
+
+在 PowerShell 里运行：
+
+```powershell
+git clone https://github.com/949852071/orbit-ios.git; powershell -ExecutionPolicy Bypass -File orbit-ios\start-bridge.ps1
+```
+
+没装 git 的话，可以登录 GitHub 后在仓库页面点 Code → Download ZIP，解压后双击 `start-bridge.cmd`。
+
+Windows 版会做这些事：
+
+1. 没有 Node.js 18 以上的版本时，从 nodejs.org 下载官方 zip 包，校验 SHA-256 后放到 `%USERPROFILE%\.orbit-bridge\node`，不需要管理员权限。
+2. 没装 Antigravity CLI 时，会让你到[官方文档](https://antigravity.google/docs/getting-started)的 Windows（PowerShell）标签里复制安装命令。我没能读到那条命令的原文，所以脚本不替你下载，免得用错来源。
+3. 装好 orbit-bridge 的依赖，用 `agy login --status` 检查登录，没登录就打开浏览器登录。
+4. 问你允许手机打开哪些目录（多个用英文分号隔开），记住后启动，显示配对二维码。第一次运行 Windows 防火墙可能会弹窗，允许「专用网络」就行。
+
+参数：`-Workspace D:\code\a,D:\code\b`、`-Reset`、`-Check`，其余（`--port`、`--rotate-key`、`--public-url` 等）原样传给桥接程序。
+
+## 审批模式和模型
+
+在 App 的会话页顶部，可以直接切换：
+
+- **审批模式：** 对应 agy 的四种执行模式。
+  - 每次都问（default）：改文件和跑命令前都先问你。
+  - 自动接受改文件（accept-edits）：工作区里改文件不问，跑命令前还会问。
+  - 自动（auto）：改文件和安全命令不问，不可撤销的操作还会问。只在个人账号、并且终端沙箱可用时出现。
+  - 先出计划（plan）：先分析并列出步骤，再动手。
+- **模型：** 列出你的账号能用的模型。
+- **思考强度：** 当前模型支持时才出现。
+
+这些选项都由 agy 在新建会话时报给 App，账号不支持的选项不会显示。你在 agy 里配置的 `/permissions` 允许、拒绝规则始终优先。完全跳过审批的 `--dangerously-skip-permissions` 没有放进 App，因为它会让代理不经确认执行任何操作。真要用，可以在电脑上用 `--agent-cmd "agy acp --dangerously-skip-permissions"` 启动桥接，官方建议只在沙箱或一次性环境里这么做。
 
 ## 用域名和 wss 连接（推荐公网服务器这么做）
 
