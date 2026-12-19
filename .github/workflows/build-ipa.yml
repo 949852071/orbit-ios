@@ -24,6 +24,23 @@ jobs:
           node-version: 22
       - run: npm install --no-audit --no-fund
       - run: npm test
+      - name: 一键脚本语法和环境检查
+        working-directory: .
+        run: |
+          bash -n start-bridge.sh
+          ORBIT_AGENT_CMD="node bridge/test/mock-agent.js" bash start-bridge.sh --check
+
+  installer-test:
+    name: 一键脚本在干净的 Ubuntu 上安装
+    runs-on: ubuntu-latest
+    container: ubuntu:24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: 什么都没装的系统上跑一遍（会装 curl、xz 和官方 Node.js）
+        run: |
+          ORBIT_AGENT_CMD="true" bash start-bridge.sh --check
+          test -x "$HOME/.orbit-bridge/node/bin/node"
+          test -d bridge/node_modules/ws
 
   ipa:
     name: 构建 Orbit-unsigned.ipa

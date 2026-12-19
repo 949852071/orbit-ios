@@ -4,3 +4,4 @@ dist/
 *.ipa
 .DS_Store
 xcuserdata/
+package-lock.json

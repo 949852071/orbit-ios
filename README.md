@@ -41,39 +41,48 @@ iPhone (Orbit App)  ──加密 WebSocket──►  电脑 (orbit-bridge)  ─�
 | --- | --- |
 | `ios/Orbit.xcodeproj` | Xcode 工程，直接双击打开 |
 | `ios/Orbit/` | SwiftUI 源码（iOS 17+） |
+| `start-bridge.sh` | Linux 一键安装并启动电脑端 |
 | `bridge/` | 电脑端桥接程序（Node.js 18+） |
 | `scripts/build_unsigned_ipa.sh` | 在 Mac 上打未签名 IPA |
 | `.github/workflows/build-ipa.yml` | GitHub Actions：用 macOS 机器自动打 IPA |
 | `tools/gen_xcodeproj.rb` | 重新生成 Xcode 工程（加删源文件后用） |
 | `docs/protocol.md` | 手机和桥接程序之间的消息格式 |
 
-## 第一步：电脑端
+## 第一步：电脑端（Linux 一键脚本）
 
-1. 装好 Antigravity CLI，确认 `agy acp --help` 能运行。
-2. 先登录一次：`agy acp --login`（或者开一次交互式 `agy` 登录）。
-3. 装 Node.js 18 以上，然后：
+在要被控制的 Linux 电脑上运行：
 
 ```bash
-cd bridge
-npm install
-node src/bridge.js -w ~/code/项目A -w ~/code/项目B
+git clone https://github.com/949852071/orbit-ios.git && bash orbit-ios/start-bridge.sh
 ```
 
-终端会显示一个二维码和一条 `orbit://pair?...` 链接。常用参数：
+仓库是私有的，clone 时 git 会要你登录 GitHub（用户名加 Personal Access Token），装了 GitHub CLI 也可以用 `gh repo clone 949852071/orbit-ios`。
+
+脚本会自动做完这些事，缺什么装什么：
+
+1. 用发行版自带的包管理器（apt、dnf、yum、pacman、zypper、apk）装 curl、tar、xz，这一步可能会让你输入 sudo 密码。
+2. 系统里没有 Node.js 18 以上的版本时，从 nodejs.org 下载官方二进制包，校验 SHA-256 后放到 `~/.orbit-bridge/node`，不动系统目录。
+3. 没装 Antigravity CLI 时，用官方命令安装：`curl -fsSL https://antigravity.google/cli/install.sh | bash`（装到 `~/.local/bin/agy`）。
+4. 装好 orbit-bridge 的依赖（只装在 bridge 文件夹里）。
+5. 用 `agy login --status` 检查是否已登录，没登录就带你用 Google 账号登录。没有图形界面的服务器会用 `agy login --no-browser`，在手机上打开链接登录后，把授权码粘贴回来。
+6. 第一次会问你允许手机打开哪些项目目录，之后记住。
+7. 装了 Tailscale 的话，二维码里自动写 Tailscale 地址，出门在外也能连。
+8. 启动桥接程序，在终端显示配对二维码。
+
+以后再启动只要 `bash orbit-ios/start-bridge.sh`。常用参数：
 
 | 参数 | 作用 |
 | --- | --- |
-| `-w <目录>` | 允许手机打开的工作区，可写多次。手机只能在这些目录里新建会话 |
-| `--advertise 100.x.x.x` | 二维码里写哪个地址。用 Tailscale 时填电脑的 Tailscale IP |
-| `--host 127.0.0.1` | 只监听本机（配合 SSH 隧道等用） |
-| `--agent-cmd "agy acp"` | 代理命令，Windows 上找不到 `agy` 时可写完整路径 |
+| `-w <目录>` | 指定允许手机打开的工作区，可写多次，会被记住 |
+| `--reset` | 忘掉记住的工作区，重新选 |
+| `--check` | 只安装和检查，不启动 |
+| `--port <端口>` | 换监听端口（默认 8765） |
+| `--advertise <地址>` | 手动指定二维码里的地址 |
 | `--rotate-key` | 换新密钥，旧的手机配对全部失效 |
 
-配对密钥存在 `~/.orbit-bridge/pairing.key`（权限 600）。
+配对密钥存在 `~/.orbit-bridge/pairing.key`（权限 600）。不要把 8765 端口直接映射到公网，出门用 Tailscale 这类私有网络。
 
-**网络建议：** 家里同一个 Wi-Fi 可以直接连。出门在外，推荐电脑和手机都装 Tailscale，用 `--advertise` 填电脑的 100.x 地址。不要把 8765 端口直接映射到公网。
-
-想让它常驻，可以用 pm2、systemd 或 launchd 跑上面的命令。
+想让它常驻，可以用 tmux 或 systemd 跑这个脚本。
 
 ## 第二步：拿到 IPA
 
