@@ -74,12 +74,16 @@ final class BridgeClient: ObservableObject {
     @Published var lastError: String?
     @Published var needsLogin = false
     @Published private(set) var terminalEnabled = false
+    @Published private(set) var phoneLoginAvailable = false
+    @Published private(set) var loginOutput = ""
+    @Published private(set) var loginRunning = false
+    @Published private(set) var loginExitCode: Int?
     @Published private(set) var versionWarning: String?
     @Published private(set) var lastSeen: [String: Double] = [:]
     @Published private(set) var terminalRuns: [String: TerminalRun] = [:]
 
     /// 这个 App 说的消息格式版本，和 bridge.js 里的 PROTOCOL 对应。
-    static let expectedProtocol = 2
+    static let expectedProtocol = 3
 
     private(set) var wantsConnection = false
     private let envelope: Envelope
@@ -298,6 +302,12 @@ final class BridgeClient: ObservableObject {
                 sessions[i].usage = u
             }
             if let i = sessions.firstIndex(where: { $0.sessionId == sid }) { sessions[i].updatedAt = Date() }
+        case "loginOutput":
+            loginOutput += msg["data"]?.string ?? ""
+        case "loginExit":
+            loginRunning = false
+            loginExitCode = msg["code"]?.int
+            if loginExitCode == 0 { needsLogin = false }
         case "terminalOutput":
             guard let id = msg["runId"]?.string else { return }
             terminalRuns[id, default: TerminalRun(command: "")].output += msg["data"]?.string ?? ""
@@ -349,6 +359,7 @@ final class BridgeClient: ObservableObject {
     private func applyWelcome(_ w: JSONValue) {
         bridgeVersion = w["bridge"]?["version"]?.string ?? ""
         terminalEnabled = w["features"]?["terminal"]?.bool ?? false
+        phoneLoginAvailable = w["features"]?["phoneLogin"]?.bool ?? false
         let proto = w["bridge"]?["protocol"]?.int ?? 1
         if proto < Self.expectedProtocol {
             versionWarning = "电脑端桥接程序是旧版（\(bridgeVersion.isEmpty ? "未知版本" : bridgeVersion)）。请在电脑上 git pull 后重启，否则部分功能用不了。"
@@ -582,8 +593,44 @@ final class BridgeClient: ObservableObject {
 
     /// 让电脑上的 agy 走它自己的 Google 账号登录流程（通常会在电脑上打开浏览器）。
     func authenticate(_ method: AuthMethod) async throws {
-        try await call(["type": "authenticate", "methodId": .string(method.id)], timeout: 300)
+        do {
+            try await call(["type": "authenticate", "methodId": .string(method.id)], timeout: 300)
+        } catch {
+            let text = error.localizedDescription
+            if text.lowercased().contains("browser") || text.lowercased().contains("display") {
+                throw BridgeError(message: "电脑没有图形界面，打不开浏览器。请改用「在手机上登录 Google 账号」。")
+            }
+            throw error
+        }
         needsLogin = false
+    }
+
+    /// 在手机上完成 agy login --no-browser：电脑把登录链接发过来，手机把授权码发回去。
+    func startPhoneLogin() async throws {
+        loginOutput = ""
+        loginExitCode = nil
+        loginRunning = true
+        do { try await call(["type": "loginStart"]) } catch { loginRunning = false; throw error }
+    }
+
+    func sendLoginCode(_ code: String) async throws {
+        try await call(["type": "loginInput", "text": .string(code)])
+    }
+
+    func cancelPhoneLogin() async {
+        _ = try? await call(["type": "loginCancel"])
+        loginRunning = false
+    }
+
+    func checkSignedIn() async throws -> Bool {
+        let r = try await call(["type": "loginStatus"], timeout: 30)
+        return r["signedIn"]?.bool ?? false
+    }
+
+    /// 登录输出里的第一个 https 链接。
+    var loginURL: URL? {
+        guard let range = loginOutput.range(of: #"https://[^\s"'<>]+"#, options: .regularExpression) else { return nil }
+        return URL(string: String(loginOutput[range]))
     }
 
     func logout() async throws {

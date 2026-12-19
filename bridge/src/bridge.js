@@ -20,7 +20,7 @@ const { seal, Opener, b64url } = require('./crypto');
 
 const VERSION = require('../package.json').version;
 // 手机和电脑之间消息格式的版本。改了不兼容的地方就加 1，App 发现不一致会提示更新。
-const PROTOCOL = 2;
+const PROTOCOL = 3;
 
 // ---------------------------------------------------------------- 参数
 function parseArgs(argv) {
@@ -39,6 +39,7 @@ function parseArgs(argv) {
     noQr: false,
     allowTerminal: process.env.ORBIT_ALLOW_TERMINAL === '1',
     printPair: false,
+    agyBin: process.env.ORBIT_AGY_BIN || '',
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -61,6 +62,7 @@ function parseArgs(argv) {
       case '--no-qr': opts.noQr = true; break;
       case '--allow-terminal': opts.allowTerminal = true; break;
       case '--print-pair': opts.printPair = true; break;
+      case '--agy-bin': opts.agyBin = next(); break;
       case '-v': case '--version': console.log(VERSION); process.exit(0); break;
       case '-h': case '--help': printHelp(); process.exit(0); break;
       default: die(`不认识的参数：${a}（用 --help 查看用法）`);
@@ -78,6 +80,10 @@ function parseArgs(argv) {
   if (!!opts.tlsCert !== !!opts.tlsKey) die('--tls-cert 和 --tls-key 要一起给');
   for (const f of [opts.tlsCert, opts.tlsKey]) if (f && !fs.existsSync(f)) die(`找不到证书文件：${f}`);
   if (opts.publicUrl && !/^wss?:\/\/[^/\s]+/i.test(opts.publicUrl)) die('--public-url 要以 ws:// 或 wss:// 开头');
+  if (!opts.agyBin) {
+    const first = splitCommand(opts.agentCmd)[0] || '';
+    if (/^agy(\.exe|\.cmd)?$/i.test(path.basename(first))) opts.agyBin = first;
+  }
   return opts;
 }
 
@@ -296,6 +302,7 @@ class Bridge {
     this.failures = new Map(); // ip -> { count, until }
     this.agentLog = [];
     this.runs = new Map(); // runId -> child process（手机发起的终端命令）
+    this.login = null;     // 正在进行的 agy login --no-browser
     this.metaFile = path.join(opts.configDir, 'sessions.json');
     this.meta = {};
     try { this.meta = JSON.parse(fs.readFileSync(this.metaFile, 'utf8')) || {}; } catch (_) { this.meta = {}; }
@@ -577,7 +584,7 @@ class Bridge {
             authMethods: (init && init.authMethods) || [],
           },
           workspaces: this.opts.workspaces,
-          features: { terminal: !!this.opts.allowTerminal, files: true, git: true },
+          features: { terminal: !!this.opts.allowTerminal, files: true, git: true, phoneLogin: !!this.opts.agyBin },
           sessions: [...this.sessions.values()].map((s) => this.sessionSummary(s)),
           pendingPermissions: [...this.permissions.entries()].map(([requestId, p]) => ({
             requestId, sessionId: p.sessionId, toolCall: p.toolCall || {}, options: p.options,
@@ -838,6 +845,56 @@ class Bridge {
         const child = this.runs.get(String(msg.runId));
         if (child) child.kill();
         reply({ type: 'commandKilled', runId: msg.runId });
+        return;
+      }
+      case 'loginStatus': {
+        if (!this.opts.agyBin) throw new Error('不知道 agy 在哪里，没法检查登录状态');
+        const code = await new Promise((resolve) => {
+          execFile(this.opts.agyBin, ['login', '--status'], { timeout: 20000, windowsHide: true }, (err) => resolve(err ? (err.code || 1) : 0));
+        });
+        reply({ type: 'loginStatus', signedIn: code === 0 });
+        return;
+      }
+      case 'loginStart': {
+        if (!this.opts.agyBin) throw new Error('不知道 agy 在哪里，请在电脑上运行 agy login --no-browser');
+        if (this.login) { try { this.login.kill(); } catch (_) { /* 已结束 */ } }
+        // agy 读授权码时可能要求终端，Linux/macOS 上用 script 给它一个伪终端
+        let child;
+        const useScript = process.platform !== 'win32' && fs.existsSync('/usr/bin/script');
+        if (useScript) {
+          const quoted = `'${this.opts.agyBin.replace(/'/g, "'\\''")}' login --no-browser`;
+          const args = process.platform === 'darwin' ? ['-q', '/dev/null', 'sh', '-c', quoted] : ['-qfc', quoted, '/dev/null'];
+          child = spawn('/usr/bin/script', args, { env: Object.assign({}, process.env, { TERM: 'dumb' }) });
+        } else {
+          child = spawn(this.opts.agyBin, ['login', '--no-browser'], { windowsHide: true, shell: process.platform === 'win32' });
+        }
+        this.login = child;
+        const strip = (s) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r/g, '');
+        const forward = (d) => this.broadcast({ type: 'loginOutput', data: strip(d.toString('utf8')) });
+        child.stdout.on('data', forward);
+        child.stderr.on('data', forward);
+        child.on('error', (e) => this.broadcast({ type: 'loginOutput', data: `启动 agy login 失败：${e.message}\n` }));
+        child.on('close', (code) => {
+          if (this.login === child) this.login = null;
+          this.broadcast({ type: 'loginExit', code });
+          if (code === 0) {
+            // 新凭据要让代理重新读一次
+            this.agent.stop();
+            setTimeout(() => this.agent.ensureStarted().then(() => this.broadcast({ type: 'agentStatus', running: true })).catch(() => {}), 800);
+          }
+        });
+        reply({ type: 'loginStarted' });
+        return;
+      }
+      case 'loginInput': {
+        if (!this.login) throw new Error('登录流程已经结束，请重新开始');
+        this.login.stdin.write(String(msg.text || '').trim() + '\n');
+        reply({ type: 'loginInputSent' });
+        return;
+      }
+      case 'loginCancel': {
+        if (this.login) this.login.kill();
+        reply({ type: 'loginCancelled' });
         return;
       }
       case 'agentSettings': {

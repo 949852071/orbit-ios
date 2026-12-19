@@ -97,7 +97,7 @@ jobs:
         id: build
         env:
           BUILD_NUMBER: ${{ github.run_number }}
-          BASE_VERSION: '0.2'
+          BASE_VERSION: '0.3'
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then export VERSION="${GITHUB_REF#refs/tags/v}"; fi
           ./scripts/build_unsigned_ipa.sh

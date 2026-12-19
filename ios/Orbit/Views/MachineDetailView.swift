@@ -12,6 +12,7 @@ struct MachineDetailView: View {
     @State private var searchText = ""
     @State private var renameTarget: SessionSummary?
     @State private var renameDraft = ""
+    @State private var showPhoneLogin = false
     @State private var openedSession: SessionSummary?
     @State private var logLines: [String]?
     @State private var showLogoutConfirm = false
@@ -67,6 +68,9 @@ struct MachineDetailView: View {
                 .navigationTitle("代理日志")
                 .navigationBarTitleDisplayMode(.inline)
             }
+        }
+        .sheet(isPresented: $showPhoneLogin) {
+            PhoneLoginSheet(client: client)
         }
         .alert("重命名会话", isPresented: Binding(get: { renameTarget != nil }, set: { if !$0 { renameTarget = nil } })) {
             TextField("名字", text: $renameDraft)
@@ -145,6 +149,13 @@ struct MachineDetailView: View {
 
     private var loginSection: some View {
         Section {
+            if client.phoneLoginAvailable {
+                Button {
+                    showPhoneLogin = true
+                } label: {
+                    Label("在手机上登录 Google 账号", systemImage: "iphone.and.arrow.forward")
+                }
+            }
             if client.authMethods.isEmpty {
                 Text("代理没有提供登录方式。如果新建会话时提示要登录，请在电脑上运行一次 `agy acp --login`。")
                     .font(.footnote).foregroundStyle(.secondary)
@@ -164,9 +175,9 @@ struct MachineDetailView: View {
         } header: {
             Text("Antigravity 账号")
         } footer: {
-            Text(client.needsLogin
-                 ? "代理要求先登录。点上面的按钮后，电脑上会打开浏览器完成 Google 账号登录。"
-                 : "登录发生在电脑上：agy 会在电脑的浏览器里打开 Google 登录页，手机上不需要输入密码。")
+            Text(client.phoneLoginAvailable
+                 ? "电脑没有图形界面时，用「在手机上登录」：登录页在手机上打开，授权码在 App 里粘贴回电脑。其他按钮会让电脑自己打开浏览器。"
+                 : "登录发生在电脑上：agy 会在电脑的浏览器里打开 Google 登录页。电脑没有图形界面的话，在电脑上运行 agy login --no-browser。")
         }
     }
 

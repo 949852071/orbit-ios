@@ -100,7 +100,7 @@ function waitFor(pred, ms = 8000) {
     const upd = await next((m) => m.type === 'sessionUpdated' && m.rid === 40);
     assert.strictEqual(upd.session.title, '改个名');
     assert.ok(upd.session.pinned && upd.session.archived);
-    assert.strictEqual(welcome.bridge.protocol, 2);
+    assert.strictEqual(welcome.bridge.protocol, 3);
 
     // 文件：列目录、读文件、禁止越界
     fs.mkdirSync(path.join(ws0, 'src'));

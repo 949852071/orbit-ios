@@ -229,6 +229,10 @@ bash start-bridge.sh --tls-cert /etc/letsencrypt/live/n.example.com/fullchain.pe
 - **自己的证书**：有企业证书或开发证书的话，用 `zsign`、`ios-app-signer` 之类工具重签。
 - 第一次打开前，要在 iOS 设置 → 通用 → VPN 与设备管理里信任开发者。iOS 16 以上还要在设置 → 隐私与安全性里打开开发者模式。
 
+## 服务器没有图形界面时怎么登录
+
+在 App 里进入这台电脑，点「在手机上登录 Google 账号」：电脑会运行 `agy login --no-browser`，把登录链接发到手机。你在手机上登录后，把页面给的授权码粘贴进 App，电脑登录成功后会自动重启代理。也可以直接在电脑上运行 `agy login --no-browser` 完成同样的步骤。
+
 ## 第三步：配对和使用
 
 1. 打开 Orbit → 我的电脑 → 右上角 +，扫电脑终端里的二维码。也可以用系统相机扫，会直接跳进 App。
