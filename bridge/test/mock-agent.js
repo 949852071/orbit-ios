@@ -1,0 +1,43 @@
+#!/usr/bin/env node
+'use strict';
+// 一个假的 ACP 代理，只用来测试桥接程序（不需要装 agy）。
+// 行为：initialize → session/new → session/prompt 时先流式回几段文字，
+// 再发一次工具调用并请求权限，根据结果回复，最后 end_turn。
+const readline = require('readline');
+const rl = readline.createInterface({ input: process.stdin });
+let nextId = 1000;
+const waiting = new Map();
+const send = (o) => process.stdout.write(JSON.stringify(o) + '\n');
+const update = (sessionId, u) => send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: u } });
+const ask = (method, params) => new Promise((res) => { const id = nextId++; waiting.set(id, res); send({ jsonrpc: '2.0', id, method, params }); });
+const cancelled = new Set();
+
+rl.on('line', async (line) => {
+  const m = JSON.parse(line);
+  if (m.id !== undefined && !m.method) { const r = waiting.get(m.id); waiting.delete(m.id); r && r(m.result); return; }
+  const reply = (result) => send({ jsonrpc: '2.0', id: m.id, result });
+  switch (m.method) {
+    case 'initialize':
+      return reply({ protocolVersion: 1, agentInfo: { name: 'mock-agent', title: 'Mock Agent', version: '0.0.1' },
+        agentCapabilities: { loadSession: false, promptCapabilities: { image: true } }, authMethods: [{ id: 'google', name: 'Google 账号' }] });
+    case 'authenticate': return reply({});
+    case 'session/new': return reply({ sessionId: 'sess_' + Math.random().toString(36).slice(2, 8) });
+    case 'session/cancel': cancelled.add(m.params.sessionId); return;
+    case 'session/prompt': {
+      const sid = m.params.sessionId;
+      const text = m.params.prompt.map((b) => b.text || '').join('');
+      update(sid, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '想一想…' } });
+      for (const part of ['收到：', text, '。我来改一下文件。']) update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: part } });
+      update(sid, { sessionUpdate: 'tool_call', toolCallId: 'call_1', title: '编辑 README.md', kind: 'edit', status: 'pending' });
+      const res = await ask('session/request_permission', { sessionId: sid, toolCall: { toolCallId: 'call_1', title: '编辑 README.md', kind: 'edit' },
+        options: [{ optionId: 'allow', name: '允许一次', kind: 'allow_once' }, { optionId: 'deny', name: '拒绝', kind: 'reject_once' }] });
+      const ok = res && res.outcome && res.outcome.outcome === 'selected' && res.outcome.optionId === 'allow';
+      update(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'call_1', status: ok ? 'completed' : 'failed',
+        content: [{ type: 'content', content: { type: 'text', text: ok ? '已修改' : '用户拒绝' } }] });
+      update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ok ? '改好了。' : '好的，没改。' } });
+      return reply({ stopReason: cancelled.has(sid) ? 'cancelled' : 'end_turn' });
+    }
+    default:
+      if (m.id !== undefined) send({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'not found' } });
+  }
+});

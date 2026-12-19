@@ -1,0 +1,418 @@
+import Foundation
+import SwiftUI
+
+struct AuthMethod: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let description: String?
+}
+
+struct SessionSummary: Identifiable, Hashable {
+    var id: String { sessionId }
+    let sessionId: String
+    var workspace: String?
+    var title: String
+    var busy: Bool
+    var updatedAt: Date
+
+    init(_ v: JSONValue) {
+        sessionId = v["sessionId"]?.string ?? ""
+        workspace = v["workspace"]?.string ?? v["cwd"]?.string
+        title = v["title"]?.string ?? ""
+        busy = v["busy"]?.bool ?? false
+        if let ms = v["updatedAt"]?.double { updatedAt = Date(timeIntervalSince1970: ms / 1000) }
+        else if let s = v["updatedAt"]?.string, let d = ISO8601DateFormatter().date(from: s) { updatedAt = d }
+        else { updatedAt = Date() }
+    }
+
+    var displayTitle: String {
+        if !title.isEmpty { return title }
+        let folder = workspace.map { ($0 as NSString).lastPathComponent } ?? "会话"
+        return "\(folder) · \(sessionId.suffix(6))"
+    }
+}
+
+struct BridgeError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+/// 与一台电脑上的 orbit-bridge 之间的连接。所有状态都在主线程更新，供 SwiftUI 直接使用。
+@MainActor
+final class BridgeClient: ObservableObject {
+    enum State: Equatable {
+        case idle, connecting, connected
+        case failed(String)
+    }
+
+    let machine: Machine
+    @Published private(set) var state: State = .idle
+    @Published private(set) var bridgeVersion: String = ""
+    @Published private(set) var agentRunning = false
+    @Published private(set) var agentName: String = ""
+    @Published private(set) var agentVersion: String = ""
+    @Published private(set) var agentError: String?
+    @Published private(set) var supportsImages = false
+    @Published private(set) var authMethods: [AuthMethod] = []
+    @Published private(set) var workspaces: [String] = []
+    @Published private(set) var sessions: [SessionSummary] = []
+    @Published private(set) var remoteSessions: [SessionSummary] = []
+    @Published private(set) var transcripts: [String: Transcript] = [:]
+    @Published private(set) var busySessions: Set<String> = []
+    @Published private(set) var pendingPermissions: [PermissionRequest] = []
+    @Published var lastError: String?
+    @Published var needsLogin = false
+
+    private(set) var wantsConnection = false
+    private let envelope: Envelope
+    private var task: URLSessionWebSocketTask?
+    private var nextRid = 1
+    private var waiters: [Int: CheckedContinuation<JSONValue, Error>] = [:]
+    private var reconnectDelay: Double = 1
+    private var pingTimer: Timer?
+    private var generation = 0
+
+    init(machine: Machine, keyData: Data) {
+        self.machine = machine
+        self.envelope = Envelope(keyData: keyData)
+    }
+
+    // MARK: - 连接
+
+    func connect() {
+        wantsConnection = true
+        guard state != .connecting, state != .connected else { return }
+        guard let url = machine.webSocketURL else {
+            state = .failed("地址无效：\(machine.displayAddress)")
+            return
+        }
+        generation += 1
+        let gen = generation
+        state = .connecting
+        let t = URLSession.shared.webSocketTask(with: url)
+        t.maximumMessageSize = 32 * 1024 * 1024
+        task = t
+        t.resume()
+        receiveLoop(t, gen: gen)
+        Task {
+            do {
+                let welcome = try await call(["type": "hello"], timeout: 45)
+                guard gen == generation else { return }
+                applyWelcome(welcome)
+                state = .connected
+                reconnectDelay = 1
+                startPing()
+            } catch {
+                guard gen == generation else { return }
+                fail(error.localizedDescription)
+            }
+        }
+    }
+
+    func disconnect() {
+        wantsConnection = false
+        generation += 1
+        stopPing()
+        task?.cancel(with: .goingAway, reason: nil)
+        task = nil
+        failWaiters(BridgeError(message: "已断开"))
+        state = .idle
+    }
+
+    private func fail(_ message: String) {
+        stopPing()
+        task?.cancel(with: .goingAway, reason: nil)
+        task = nil
+        failWaiters(BridgeError(message: message))
+        state = .failed(message)
+        scheduleReconnect()
+    }
+
+    private func scheduleReconnect() {
+        guard wantsConnection else { return }
+        let delay = reconnectDelay
+        reconnectDelay = min(reconnectDelay * 2, 30)
+        let gen = generation
+        Task {
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard self.wantsConnection, gen == self.generation else { return }
+            if case .failed = self.state { self.connect() }
+        }
+    }
+
+    private func startPing() {
+        stopPing()
+        pingTimer = Timer.scheduledTimer(withTimeInterval: 25, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, let t = self.task else { return }
+                t.sendPing { err in
+                    if let err {
+                        Task { @MainActor in self.fail("连接中断：\(err.localizedDescription)") }
+                    }
+                }
+            }
+        }
+    }
+
+    private func stopPing() {
+        pingTimer?.invalidate()
+        pingTimer = nil
+    }
+
+    private func failWaiters(_ error: Error) {
+        let w = waiters
+        waiters = [:]
+        for c in w.values { c.resume(throwing: error) }
+    }
+
+    private func receiveLoop(_ t: URLSessionWebSocketTask, gen: Int) {
+        Task {
+            while true {
+                do {
+                    let message = try await t.receive()
+                    guard gen == self.generation else { return }
+                    switch message {
+                    case .string(let s): self.handleFrame(s)
+                    case .data(let d): self.handleFrame(String(decoding: d, as: UTF8.self))
+                    @unknown default: break
+                    }
+                } catch {
+                    guard gen == self.generation else { return }
+                    let reason: String
+                    if t.closeCode == .policyViolation {
+                        reason = "电脑拒绝了连接：配对密钥不对或已更换，请重新扫码配对"
+                    } else {
+                        reason = "连不上 \(self.machine.displayAddress)：\(error.localizedDescription)"
+                    }
+                    self.fail(reason)
+                    return
+                }
+            }
+        }
+    }
+
+    // MARK: - 收发
+
+    private func send(_ msg: JSONValue) throws {
+        guard let t = task else { throw BridgeError(message: "未连接") }
+        let frame = try envelope.seal(msg)
+        t.send(.string(frame)) { [weak self] err in
+            if let err {
+                Task { @MainActor in self?.lastError = "发送失败：\(err.localizedDescription)" }
+            }
+        }
+    }
+
+    /// 发一条请求并等待带同一 rid 的回复。
+    @discardableResult
+    func call(_ msg: JSONValue, timeout: Double = 60) async throws -> JSONValue {
+        let rid = nextRid
+        nextRid += 1
+        var obj = msg.object ?? [:]
+        obj["rid"] = .number(Double(rid))
+        let payload = JSONValue.object(obj)
+        return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<JSONValue, Error>) in
+            waiters[rid] = cont
+            do { try send(payload) } catch {
+                waiters[rid] = nil
+                cont.resume(throwing: error)
+                return
+            }
+            Task {
+                try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                if let c = self.waiters.removeValue(forKey: rid) {
+                    c.resume(throwing: BridgeError(message: "电脑没有及时回应（\(Int(timeout)) 秒）"))
+                }
+            }
+        }
+    }
+
+    private func handleFrame(_ frame: String) {
+        let msg: JSONValue
+        do { msg = try envelope.open(frame) } catch {
+            if (error as? EnvelopeError) == .replayed { return }
+            fail(error.localizedDescription)
+            return
+        }
+        let type = msg["type"]?.string ?? ""
+        if let rid = msg["rid"]?.int, let cont = waiters.removeValue(forKey: rid) {
+            if type == "error" {
+                let text = msg["message"]?.string ?? "未知错误"
+                if Self.looksLikeAuthError(msg) { needsLogin = true }
+                cont.resume(throwing: BridgeError(message: text))
+            } else {
+                cont.resume(returning: msg)
+            }
+        }
+        handleEvent(type, msg)
+    }
+
+    private static func looksLikeAuthError(_ msg: JSONValue) -> Bool {
+        if msg["code"]?.int == -32000 { return true }
+        let t = (msg["message"]?.string ?? "").lowercased()
+        return t.contains("auth") || t.contains("login") || t.contains("sign in") || t.contains("登录")
+    }
+
+    private func handleEvent(_ type: String, _ msg: JSONValue) {
+        switch type {
+        case "update":
+            guard let sid = msg["sessionId"]?.string, let u = msg["update"] else { return }
+            ensureSessionKnown(sid)
+            transcripts[sid, default: Transcript()].apply(update: u)
+            if u["sessionUpdate"]?.string == "session_info_update", let title = u["title"]?.string,
+               let i = sessions.firstIndex(where: { $0.sessionId == sid }) {
+                sessions[i].title = title
+            }
+        case "turnStarted":
+            if let sid = msg["sessionId"]?.string { busySessions.insert(sid) }
+        case "turnEnded":
+            guard let sid = msg["sessionId"]?.string else { return }
+            busySessions.remove(sid)
+            let reason = msg["stopReason"]?.string ?? "end_turn"
+            transcripts[sid, default: Transcript()].turnEnded(reason, message: msg["message"]?.string)
+            if reason == "error", Self.looksLikeAuthError(msg) { needsLogin = true }
+            Notifier.shared.notify(title: machine.name, body: reason == "end_turn" ? "代理完成了这一轮，等你看结果" : "这一轮结束：\(reason)")
+        case "permissionRequest":
+            guard let p = PermissionRequest(msg) else { return }
+            if !pendingPermissions.contains(where: { $0.requestId == p.requestId }) { pendingPermissions.append(p) }
+            transcripts[p.sessionId, default: Transcript()].addPermission(p)
+            Notifier.shared.notify(title: machine.name, body: "代理请求批准：\(p.toolTitle)")
+        case "permissionResolved":
+            guard let rid = msg["requestId"]?.string else { return }
+            let p = pendingPermissions.first { $0.requestId == rid }
+            pendingPermissions.removeAll { $0.requestId == rid }
+            if let p { transcripts[p.sessionId]?.resolvePermission(rid, optionId: msg["optionId"]?.string) }
+            else { for k in transcripts.keys { transcripts[k]?.resolvePermission(rid, optionId: msg["optionId"]?.string) } }
+        case "agentStatus":
+            agentRunning = msg["running"]?.bool ?? false
+            if !agentRunning { busySessions.removeAll(); pendingPermissions.removeAll() }
+        case "sessionsChanged":
+            Task { try? await refreshSessions() }
+        case "error":
+            if msg["rid"] == nil { lastError = msg["message"]?.string }
+        default:
+            break
+        }
+    }
+
+    private func applyWelcome(_ w: JSONValue) {
+        bridgeVersion = w["bridge"]?["version"]?.string ?? ""
+        let agent = w["agent"]
+        agentRunning = agent?["running"]?.bool ?? false
+        agentError = agent?["error"]?.string
+        agentName = agent?["info"]?["title"]?.string ?? agent?["info"]?["name"]?.string ?? ""
+        agentVersion = agent?["info"]?["version"]?.string ?? ""
+        supportsImages = agent?["capabilities"]?["promptCapabilities"]?["image"]?.bool ?? false
+        authMethods = (agent?["authMethods"]?.array ?? []).compactMap { m in
+            guard let id = m["id"]?.string else { return nil }
+            return AuthMethod(id: id, name: m["name"]?.string ?? id, description: m["description"]?.string)
+        }
+        workspaces = (w["workspaces"]?.array ?? []).compactMap { $0.string }
+        sessions = (w["sessions"]?.array ?? []).map(SessionSummary.init).sorted { $0.updatedAt > $1.updatedAt }
+        busySessions = Set(sessions.filter(\.busy).map(\.sessionId))
+        pendingPermissions = (w["pendingPermissions"]?.array ?? []).compactMap(PermissionRequest.init)
+    }
+
+    private func ensureSessionKnown(_ sid: String) {
+        if !sessions.contains(where: { $0.sessionId == sid }) {
+            sessions.insert(SessionSummary(["sessionId": .string(sid)]), at: 0)
+        }
+    }
+
+    // MARK: - 操作
+
+    func refreshSessions() async throws {
+        let r = try await call(["type": "listSessions"])
+        sessions = (r["sessions"]?.array ?? []).map(SessionSummary.init).sorted { $0.updatedAt > $1.updatedAt }
+        let known = Set(sessions.map(\.sessionId))
+        remoteSessions = (r["remote"]?.array ?? []).map(SessionSummary.init).filter { !known.contains($0.sessionId) }
+    }
+
+    func newSession(workspaceIndex: Int) async throws -> SessionSummary {
+        let r = try await call(["type": "newSession", "workspace": .number(Double(workspaceIndex))], timeout: 90)
+        let s = SessionSummary(r["session"] ?? .null)
+        if !sessions.contains(where: { $0.sessionId == s.sessionId }) { sessions.insert(s, at: 0) }
+        transcripts[s.sessionId] = Transcript()
+        needsLogin = false
+        return s
+    }
+
+    func loadSession(_ s: SessionSummary) async throws {
+        var t = Transcript()
+        t.reset()
+        transcripts[s.sessionId] = t
+        var msg: JSONValue = ["type": "loadSession", "sessionId": .string(s.sessionId)]
+        if let w = s.workspace, var o = msg.object { o["workspace"] = .string(w); msg = .object(o) }
+        try await call(msg, timeout: 120)
+        if !sessions.contains(where: { $0.sessionId == s.sessionId }) { sessions.insert(s, at: 0) }
+        remoteSessions.removeAll { $0.sessionId == s.sessionId }
+    }
+
+    /// 打开会话时拉一次完整历史（电脑上保存的最近 3000 条事件）。
+    func loadHistory(_ sessionId: String) async throws {
+        let r = try await call(["type": "history", "sessionId": .string(sessionId)])
+        var t = Transcript()
+        for e in r["events"]?.array ?? [] {
+            switch e["kind"]?.string {
+            case "update": if let u = e["update"] { t.apply(update: u) }
+            case "permission":
+                var o = e.object ?? [:]
+                o["sessionId"] = .string(sessionId)
+                if let p = PermissionRequest(.object(o)) { t.addPermission(p) }
+            case "permissionResolved":
+                if let rid = e["requestId"]?.string { t.resolvePermission(rid, optionId: e["optionId"]?.string) }
+            case "turnEnded":
+                t.turnEnded(e["stopReason"]?.string ?? "end_turn", message: e["message"]?.string)
+            default: break
+            }
+        }
+        // 还没处理的审批，保持可点
+        for p in pendingPermissions where p.sessionId == sessionId { t.addPermission(p) }
+        transcripts[sessionId] = t
+        if r["busy"]?.bool == true { busySessions.insert(sessionId) } else { busySessions.remove(sessionId) }
+    }
+
+    func sendPrompt(_ text: String, images: [Data] = [], to sessionId: String) async throws {
+        var msg: [String: JSONValue] = ["type": "prompt", "sessionId": .string(sessionId), "text": .string(text)]
+        if !images.isEmpty {
+            msg["images"] = .array(images.map { (d: Data) -> JSONValue in
+                ["mimeType": "image/jpeg", "data": .string(d.base64EncodedString())]
+            })
+        }
+        try await call(.object(msg), timeout: 60)
+        busySessions.insert(sessionId)
+    }
+
+    func cancel(_ sessionId: String) async {
+        _ = try? await call(["type": "cancel", "sessionId": .string(sessionId)])
+    }
+
+    func answer(_ p: PermissionRequest, optionId: String?) throws {
+        var msg: [String: JSONValue] = ["type": "permission", "requestId": .string(p.requestId)]
+        if let optionId { msg["optionId"] = .string(optionId) }
+        try send(.object(msg))
+        pendingPermissions.removeAll { $0.requestId == p.requestId }
+        transcripts[p.sessionId]?.resolvePermission(p.requestId, optionId: optionId)
+    }
+
+    /// 让电脑上的 agy 走它自己的 Google 账号登录流程（通常会在电脑上打开浏览器）。
+    func authenticate(_ method: AuthMethod) async throws {
+        try await call(["type": "authenticate", "methodId": .string(method.id)], timeout: 300)
+        needsLogin = false
+    }
+
+    func logout() async throws {
+        try await call(["type": "logout"], timeout: 60)
+    }
+
+    func restartAgent() async throws {
+        try await call(["type": "restartAgent"], timeout: 60)
+        let w = try await call(["type": "hello"], timeout: 45)
+        applyWelcome(w)
+    }
+
+    func agentLog() async throws -> [String] {
+        let r = try await call(["type": "agentLog"])
+        return (r["lines"]?.array ?? []).compactMap { $0.string }
+    }
+}

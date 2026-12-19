@@ -1,0 +1,131 @@
+# Orbit：在 iPhone 上远程控制 Antigravity
+
+Orbit 是一个独立的第三方 iOS App，加上一个跑在电脑上的小桥接程序 `orbit-bridge`。
+它不是 Google 的产品，界面和图标都是原创的。Antigravity 是 Google 的商标。
+
+```
+iPhone (Orbit App)  ──加密 WebSocket──►  电脑 (orbit-bridge)  ──stdin/stdout──►  agy acp（官方 ACP 服务）
+        │
+        └── 官方网页 Tab：在 Safari 视图里打开 Antigravity 官方 Remote Control 网页
+```
+
+## 为什么这么设计
+
+查过的情况（2026 年 12 月）：
+
+- **官方远程控制只有网页版。** 在桌面版 Antigravity 设置里打开 Enable Remote Control，或在命令行用 `agy --remote-control`，然后在手机浏览器里用同一个 Google 账号打开官方仪表盘。文档没有公开它背后的接口，所以第三方 App 没法直接接它。
+  来源：[Remote Control 文档](https://antigravity.google/docs/remote-control/)、[官方博客](https://antigravity.google/blog/remote-control-for-antigravity/)
+- **官方公开的程序接口是 ACP。** `agy acp` 用 stdin/stdout 上的 JSON-RPC 说 [Agent Client Protocol](https://agentclientprotocol.com/)，本来是给 Zed、JetBrains 这类编辑器接入用的。登录用 `agy acp --login`（个人 Google 账号），之后复用缓存的凭据。
+  来源：[ACP 文档](https://antigravity.google/docs/cli/acp/)
+- **Google 账号登录不能放进 App 里自己做。** Google 不允许在内嵌网页里登录，Antigravity 也没有给第三方用的 OAuth 客户端。所以：
+  - 「我的电脑」里的登录，是让电脑上的 `agy` 自己走官方登录流程（会在电脑上打开浏览器），手机只是按下按钮。
+  - 「官方网页」里的登录，在系统的 Safari 视图里完成，App 碰不到你的密码和凭据。
+
+社区里也有别的做法（读 Language Server 的内部 RPC、用 Chrome 调试端口读界面、PTY 包一层等）。它们依赖没有公开的内部细节，Antigravity 一升级就可能失效，所以这里没有用。
+
+## 功能
+
+- 扫码配对电脑，配对密钥只存在 iPhone 钥匙串里
+- 选工作区新建会话，恢复代理里已有的会话（代理支持时）
+- 实时看代理的回复、思考过程、计划和每一步工具调用，代码修改按行显示差异
+- 一键「允许 / 拒绝」代理要执行的工具调用
+- 随时取消正在跑的一轮
+- 发送文字，代理支持时还能发截图
+- 从手机触发电脑上的 Antigravity 账号登录和退出
+- 查看代理日志、重启代理
+- 「官方网页」页：打开官方 Remote Control 网页并登录（配合 `agy --remote-control`）
+
+## 目录
+
+| 路径 | 内容 |
+| --- | --- |
+| `ios/Orbit.xcodeproj` | Xcode 工程，直接双击打开 |
+| `ios/Orbit/` | SwiftUI 源码（iOS 17+） |
+| `bridge/` | 电脑端桥接程序（Node.js 18+） |
+| `scripts/build_unsigned_ipa.sh` | 在 Mac 上打未签名 IPA |
+| `.github/workflows/build-ipa.yml` | GitHub Actions：用 macOS 机器自动打 IPA |
+| `tools/gen_xcodeproj.rb` | 重新生成 Xcode 工程（加删源文件后用） |
+| `docs/protocol.md` | 手机和桥接程序之间的消息格式 |
+
+## 第一步：电脑端
+
+1. 装好 Antigravity CLI，确认 `agy acp --help` 能运行。
+2. 先登录一次：`agy acp --login`（或者开一次交互式 `agy` 登录）。
+3. 装 Node.js 18 以上，然后：
+
+```bash
+cd bridge
+npm install
+node src/bridge.js -w ~/code/项目A -w ~/code/项目B
+```
+
+终端会显示一个二维码和一条 `orbit://pair?...` 链接。常用参数：
+
+| 参数 | 作用 |
+| --- | --- |
+| `-w <目录>` | 允许手机打开的工作区，可写多次。手机只能在这些目录里新建会话 |
+| `--advertise 100.x.x.x` | 二维码里写哪个地址。用 Tailscale 时填电脑的 Tailscale IP |
+| `--host 127.0.0.1` | 只监听本机（配合 SSH 隧道等用） |
+| `--agent-cmd "agy acp"` | 代理命令，Windows 上找不到 `agy` 时可写完整路径 |
+| `--rotate-key` | 换新密钥，旧的手机配对全部失效 |
+
+配对密钥存在 `~/.orbit-bridge/pairing.key`（权限 600）。
+
+**网络建议：** 家里同一个 Wi-Fi 可以直接连。出门在外，推荐电脑和手机都装 Tailscale，用 `--advertise` 填电脑的 100.x 地址。不要把 8765 端口直接映射到公网。
+
+想让它常驻，可以用 pm2、systemd 或 launchd 跑上面的命令。
+
+## 第二步：拿到 IPA
+
+云端没有 Xcode，所以这里给的是源码加自动打包方案。两种方式任选：
+
+### 方式 A：GitHub Actions 自动打（不需要 Mac）
+
+1. 把整个文件夹推到你的 GitHub 仓库（私有仓库也行）。
+2. 打开仓库的 Actions → 「构建未签名 IPA」→ Run workflow。
+3. 跑完后在这次运行的 Artifacts 里下载 `Orbit-unsigned-ipa`，解压得到 `Orbit-unsigned.ipa`。
+4. 打 `v0.1.0` 这样的标签时，IPA 会自动挂到 Release 上。
+
+### 方式 B：在自己的 Mac 上打
+
+```bash
+./scripts/build_unsigned_ipa.sh        # 产物在 dist/Orbit-unsigned.ipa
+```
+
+或者直接用 Xcode 打开 `ios/Orbit.xcodeproj`，在 Signing & Capabilities 里选你的 Team，改一下 Bundle Identifier（默认 `com.example.orbitremote`），连上 iPhone 点运行。
+
+### 安装未签名 IPA
+
+未签名的 IPA 要重签才能装到手机上：
+
+- **Sideloadly / AltStore**：用你的 Apple ID 重签安装。免费 Apple ID 签的 App 7 天过期，要定期重签；付费开发者账号是一年。
+- **自己的证书**：有企业证书或开发证书的话，用 `zsign`、`ios-app-signer` 之类工具重签。
+- 第一次打开前，要在 iOS 设置 → 通用 → VPN 与设备管理里信任开发者。iOS 16 以上还要在设置 → 隐私与安全性里打开开发者模式。
+
+## 第三步：配对和使用
+
+1. 打开 Orbit → 我的电脑 → 右上角 +，扫电脑终端里的二维码。也可以用系统相机扫，会直接跳进 App。
+2. 进入电脑，状态变成「已连接」后，选一个工作区新建会话，开始和代理对话。
+3. 代理要改文件或跑命令时，会出现「允许 / 拒绝」卡片。
+4. 「Antigravity 账号」里可以从手机触发电脑上的登录。
+
+## 安全
+
+- 每条消息都用 32 字节的配对密钥做 AES-256-GCM 加密，带时间戳和随机数，电脑端拒绝密钥不对、时间差超过 5 分钟或重复的消息，连续失败 10 次的地址封 10 分钟。
+- 配对链接等于这台电脑上代理的控制权，只在自己的设备之间传。怀疑泄露就用 `--rotate-key` 重启。
+- 手机只能在 `-w` 列出的目录里开会话。代理本身能做什么，还要看 agy 的权限设置。
+- 因为消息自带加密，App 允许连接非 HTTPS 的地址（局域网、Tailscale 地址）。
+
+## 已知限制
+
+- **后台：** iOS 会在 App 退到后台后很快断开连接，所以离开 App 时的提醒不一定能到。需要可靠的推送，用「官方网页」页把官方网页加到主屏幕，它自带推送。
+- **管的是 orbit-bridge 自己开的会话：** 桥接程序另外启动一个 `agy acp`，和你在终端里交互运行的 `agy` 是两个会话，不能直接接管终端里正在跑的那个。代理支持恢复会话时，「我的电脑」里会列出能恢复的旧会话。想接管终端里正在跑的会话，用 `agy --remote-control` 启动，再从「官方网页」页进去。
+- **没有在真机上编译验证：** 代码是在没有 Xcode 的环境里写的。桥接程序用模拟代理跑过端到端测试；iOS 部分还需要在 Xcode 或 GitHub Actions 里第一次编译确认，有报错把日志发给我。
+- ACP 各家实现支持的能力不同，比如会话列表、恢复会话、图片，Orbit 会按代理在 `initialize` 里报的能力显示。
+
+## 开发
+
+```bash
+cd bridge && npm install && npm test   # 用 test/mock-agent.js 模拟代理，走一遍配对、登录、对话、审批、重放拦截
+gem install xcodeproj && ruby tools/gen_xcodeproj.rb ios   # 加删 Swift 文件后重新生成工程
+```
