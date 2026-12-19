@@ -71,6 +71,18 @@ jobs:
           ORBIT_AGENT_CMD="true" bash start-bridge.sh --check
           test -x "$HOME/.orbit-bridge/node/bin/node"
           test -d bridge/node_modules/ws
+      - name: 后台运行（--daemon / --status / --stop）和服务文件生成
+        run: |
+          export ORBIT_AGENT_CMD="$HOME/.orbit-bridge/node/bin/node bridge/test/mock-agent.js"
+          mkdir -p /tmp/ws
+          bash start-bridge.sh --daemon -w /tmp/ws --port 18999 --no-qr
+          bash start-bridge.sh --status | grep -q "后台运行"
+          bash start-bridge.sh --stop
+          mkdir -p /tmp/fakebin
+          printf '#!/bin/sh\nexit 0\n' > /tmp/fakebin/systemctl && chmod +x /tmp/fakebin/systemctl
+          PATH=/tmp/fakebin:$PATH ORBIT_UNIT_FILE=/tmp/orbit.service bash start-bridge.sh --install-service -w /tmp/ws --port 18998 --no-qr
+          grep -q "Restart=always" /tmp/orbit.service
+          grep -q "ExecStart=" /tmp/orbit.service
 
   ipa:
     name: 构建 Orbit-unsigned.ipa

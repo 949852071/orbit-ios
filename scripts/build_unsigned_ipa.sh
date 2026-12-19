@@ -41,7 +41,7 @@ mkdir -p "$OUT/Payload"
 cp -R "$APP" "$OUT/Payload/"
 ( cd "$OUT" && rm -f Orbit-*-unsigned.ipa && zip -qry "$IPA_NAME" Payload && rm -rf Payload )
 shasum -a 256 "$OUT/$IPA_NAME"
-echo "完成：$OUT/$IPA_NAME（版本 $VERSION，构建号 $BUILD_NUMBER）"
+echo "完成：${OUT}/${IPA_NAME}（版本 ${VERSION}，构建号 ${BUILD_NUMBER}）"
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
-  { echo "version=$VERSION"; echo "ipa=$OUT/$IPA_NAME"; } >> "$GITHUB_OUTPUT"
+  { echo "version=${VERSION}"; echo "ipa=${OUT}/${IPA_NAME}"; } >> "$GITHUB_OUTPUT"
 fi

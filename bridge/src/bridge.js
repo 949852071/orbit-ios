@@ -38,6 +38,7 @@ function parseArgs(argv) {
     rotateKey: false,
     noQr: false,
     allowTerminal: process.env.ORBIT_ALLOW_TERMINAL === '1',
+    printPair: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -59,6 +60,7 @@ function parseArgs(argv) {
       case '--rotate-key': opts.rotateKey = true; break;
       case '--no-qr': opts.noQr = true; break;
       case '--allow-terminal': opts.allowTerminal = true; break;
+      case '--print-pair': opts.printPair = true; break;
       case '-v': case '--version': console.log(VERSION); process.exit(0); break;
       case '-h': case '--help': printHelp(); process.exit(0); break;
       default: die(`不认识的参数：${a}（用 --help 查看用法）`);
@@ -96,6 +98,7 @@ function printHelp() {
       --rotate-key         换一把新的配对密钥，旧手机全部失效
       --no-qr              不在终端里画二维码，只打印配对链接
       --allow-terminal     允许手机在工作区里直接运行终端命令（默认关闭，每次运行手机上还要确认）
+      --print-pair         只显示配对二维码和链接，不启动（后台服务模式下重新配对用）
   -h, --help               显示帮助`);
 }
 
@@ -880,6 +883,10 @@ if (require.main === module) {
   const opts = parseArgs(process.argv.slice(2));
   const key = loadKey(opts);
   const bridge = new Bridge(opts, key);
+  if (opts.printPair) {
+    bridge.printPairing();
+    process.exit(0);
+  }
   bridge.listen();
   bridge.agent.ensureStarted()
     .then((init) => {

@@ -5,6 +5,12 @@
 #   bash start-bridge.sh -w ~/code/a     指定允许手机打开的项目目录（可写多个 -w），会记住
 #   bash start-bridge.sh --reset         忘掉记住的目录，重新选
 #   bash start-bridge.sh --check         只安装和检查，不启动
+#   bash start-bridge.sh --install-service   装成 systemd 后台服务（开机自启、崩溃自动重启）
+#   bash start-bridge.sh --pair          服务模式下重新显示配对二维码（加 --rotate-key 换新密钥并重启服务）
+#   bash start-bridge.sh --status        查看后台服务状态和最近日志
+#   bash start-bridge.sh --uninstall-service  删除后台服务
+#   bash start-bridge.sh --daemon        没有 systemd 时的后备：用 nohup 在后台跑，日志写到 ~/.orbit-bridge/bridge.log
+#   bash start-bridge.sh --stop          停掉后台运行的桥接（--daemon 或 systemd 服务都行）
 #
 # 其他参数（--port、--rotate-key、--advertise 等）原样交给 orbit-bridge。
 #
@@ -37,12 +43,21 @@ interactive() { [[ -t 0 && -t 1 ]]; }
 # ------------------------------------------------------------ 参数
 CHECK_ONLY=0
 RESET=0
+MODE=run   # run / install / uninstall / status / pair / daemon / stop
+SERVICE=orbit-bridge
+UNIT_FILE="${ORBIT_UNIT_FILE:-/etc/systemd/system/$SERVICE.service}"
 WS_CLI=()
 PASS=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --check) CHECK_ONLY=1 ;;
     --reset) RESET=1 ;;
+    --install-service) MODE=install ;;
+    --uninstall-service) MODE=uninstall ;;
+    --status) MODE=status ;;
+    --pair) MODE=pair ;;
+    --daemon) MODE=daemon ;;
+    --stop) MODE=stop ;;
     -w|--workspace)
       [[ $# -ge 2 ]] || die "$1 后面要跟一个目录"
       WS_CLI+=("$2"); shift ;;
@@ -55,8 +70,58 @@ say ""
 say "Orbit 电脑端一键安装 + 启动"
 say "---------------------------"
 
-# ------------------------------------------------------------ 系统包
+# ------------------------------------------------------------ 服务管理（不需要装依赖的几个命令）
 SUDO=""
+if [[ $(id -u) -ne 0 ]] && command -v sudo >/dev/null 2>&1; then SUDO="sudo"; fi
+
+if [[ "$MODE" == "uninstall" ]]; then
+  command -v systemctl >/dev/null 2>&1 || die "这台机器没有 systemd。"
+  $SUDO systemctl disable --now "$SERVICE" 2>/dev/null || true
+  $SUDO rm -f "$UNIT_FILE"
+  $SUDO systemctl daemon-reload
+  ok "后台服务已删除。配对密钥和记住的工作区还在 $CONF_DIR 里。"
+  exit 0
+fi
+PID_FILE="$CONF_DIR/bridge.pid"
+LOG_FILE="$CONF_DIR/bridge.log"
+daemon_pid() {
+  [[ -f "$PID_FILE" ]] || return 1
+  local pid
+  pid=$(cat "$PID_FILE" 2>/dev/null)
+  [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null && { echo "$pid"; return 0; }
+  return 1
+}
+if [[ "$MODE" == "status" ]]; then
+  if command -v systemctl >/dev/null 2>&1 && [[ -f "$UNIT_FILE" ]]; then
+    systemctl --no-pager status "$SERVICE" || true
+    say ""
+    say "最近的日志（完整日志：journalctl -u $SERVICE -f）："
+    $SUDO journalctl -u "$SERVICE" -n 30 --no-pager || true
+  elif pid=$(daemon_pid); then
+    ok "桥接正在后台运行（进程 $pid）"
+    say "最近的日志（完整日志：tail -f $LOG_FILE）："
+    tail -n 30 "$LOG_FILE" 2>/dev/null || true
+  else
+    warn "桥接没有在后台运行。"
+  fi
+  exit 0
+fi
+if [[ "$MODE" == "stop" ]]; then
+  stopped=0
+  if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet "$SERVICE" 2>/dev/null; then
+    $SUDO systemctl stop "$SERVICE" && stopped=1
+    ok "已停止 systemd 服务（开机还会自动启动，不想要就用 --uninstall-service）"
+  fi
+  if pid=$(daemon_pid); then
+    kill "$pid" && stopped=1
+    rm -f "$PID_FILE"
+    ok "已停止后台进程 $pid"
+  fi
+  [[ "$stopped" == "1" ]] || warn "没有在后台运行的桥接。"
+  exit 0
+fi
+
+# ------------------------------------------------------------ 系统包
 if [[ $(id -u) -ne 0 ]]; then
   if command -v sudo >/dev/null 2>&1; then SUDO="sudo"; fi
 fi
@@ -254,7 +319,119 @@ if [[ " ${PASS[*]+${PASS[*]}} " != *" --advertise "* ]] && command -v tailscale 
 fi
 
 # ------------------------------------------------------------ 启动
+NODE_BIN=$(command -v node)
+ROTATE=0
+SVC_PASS=()
+for a in ${PASS[@]+"${PASS[@]}"}; do
+  if [[ "$a" == "--rotate-key" ]]; then ROTATE=1; else SVC_PASS+=("$a"); fi
+done
+BRIDGE_ARGS=("$BRIDGE_DIR/src/bridge.js" --agent-cmd "$AGENT_CMD" ${ADV_ARGS[@]+"${ADV_ARGS[@]}"} "${WS_ARGS[@]}" ${SVC_PASS[@]+"${SVC_PASS[@]}"})
+[[ -n "${ORBIT_CONFIG_DIR:-}" ]] && BRIDGE_ARGS+=(--config-dir "$CONF_DIR")
+
+service_active() { command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet "$SERVICE" 2>/dev/null; }
+
+if [[ "$MODE" == "pair" ]]; then
+  if [[ "$ROTATE" == "1" ]]; then
+    "$NODE_BIN" "${BRIDGE_ARGS[@]}" --rotate-key --print-pair
+    if service_active; then
+      $SUDO systemctl restart "$SERVICE"
+      ok "已换新密钥并重启后台服务，旧的手机配对已作废，请在 App 里删掉旧的再扫上面的码。"
+    elif pid=$(daemon_pid); then
+      kill "$pid"; sleep 1
+      setsid nohup "$NODE_BIN" "${BRIDGE_ARGS[@]}" --no-qr >> "$LOG_FILE" 2>&1 < /dev/null &
+      echo $! > "$PID_FILE"
+      ok "已换新密钥并重启后台进程，旧的手机配对已作废，请在 App 里删掉旧的再扫上面的码。"
+    fi
+  else
+    "$NODE_BIN" "${BRIDGE_ARGS[@]}" --print-pair
+  fi
+  exit 0
+fi
+
+if [[ "$MODE" == "install" ]]; then
+  command -v systemctl >/dev/null 2>&1 || die "这台机器没有 systemd，没法装成后台服务。可以用 tmux 或 screen 跑这个脚本。"
+  [[ "$ROTATE" == "1" ]] && "$NODE_BIN" "${BRIDGE_ARGS[@]}" --rotate-key --print-pair --no-qr >/dev/null
+  sd_quote() {
+    local v=$1
+    v=${v//\\/\\\\}; v=${v//\"/\\\"}; v=${v//%/%%}; v=${v//\$/\$\$}
+    printf '"%s"' "$v"
+  }
+  EXEC="$(sd_quote "$NODE_BIN")"
+  for a in "${BRIDGE_ARGS[@]}"; do EXEC+=" $(sd_quote "$a")"; done
+  RUN_USER=$(id -un)
+  UNIT=$(cat <<UNIT
+[Unit]
+Description=Orbit Bridge（让 iPhone 远程控制 Antigravity CLI）
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=$RUN_USER
+Environment=HOME=$HOME
+Environment=PATH=$(dirname "$NODE_BIN"):$HOME/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+WorkingDirectory=$BRIDGE_DIR
+ExecStart=$EXEC --no-qr
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+)
+  info "写入 $UNIT_FILE"
+  printf '%s\n' "$UNIT" | $SUDO tee "$UNIT_FILE" >/dev/null
+  $SUDO systemctl daemon-reload
+  $SUDO systemctl enable "$SERVICE" >/dev/null 2>&1
+  $SUDO systemctl restart "$SERVICE"
+  sleep 2
+  if systemctl is-active --quiet "$SERVICE"; then
+    ok "后台服务已启动，开机会自动运行，出错会自动重启。"
+  else
+    warn "服务没有起来，看看日志：journalctl -u $SERVICE -n 50"
+  fi
+  say ""
+  "$NODE_BIN" "${BRIDGE_ARGS[@]}" --print-pair
+  say "常用命令："
+  say "  查看状态和日志：bash $SCRIPT_DIR/start-bridge.sh --status"
+  say "  重新显示二维码：bash $SCRIPT_DIR/start-bridge.sh --pair"
+  say "  换新密钥：      bash $SCRIPT_DIR/start-bridge.sh --pair --rotate-key"
+  say "  更新后重启：    git -C $SCRIPT_DIR pull && systemctl restart $SERVICE"
+  say "  删除服务：      bash $SCRIPT_DIR/start-bridge.sh --uninstall-service"
+  exit 0
+fi
+
+if service_active; then
+  warn "后台服务 $SERVICE 正在运行，再启动一个会抢同一个端口。要看二维码用 --pair，要停就用 --stop。"
+  exit 1
+fi
+if pid=$(daemon_pid); then
+  warn "桥接已经在后台运行（进程 $pid）。要看二维码用 --pair，要停就用 --stop。"
+  exit 1
+fi
+
+if [[ "$MODE" == "daemon" ]]; then
+  [[ "$ROTATE" == "1" ]] && "$NODE_BIN" "${BRIDGE_ARGS[@]}" --rotate-key --print-pair --no-qr >/dev/null
+  if command -v setsid >/dev/null 2>&1; then
+    setsid nohup "$NODE_BIN" "${BRIDGE_ARGS[@]}" --no-qr >> "$LOG_FILE" 2>&1 < /dev/null &
+  else
+    nohup "$NODE_BIN" "${BRIDGE_ARGS[@]}" --no-qr >> "$LOG_FILE" 2>&1 < /dev/null &
+  fi
+  echo $! > "$PID_FILE"
+  sleep 2
+  if daemon_pid >/dev/null; then
+    ok "桥接已在后台运行（进程 $(cat "$PID_FILE")），关掉终端也不会停。重启电脑后需要再运行一次 --daemon。"
+  else
+    die "后台进程没有起来，看看日志：tail -n 50 $LOG_FILE"
+  fi
+  say ""
+  "$NODE_BIN" "${BRIDGE_ARGS[@]}" --print-pair
+  say "常用命令：--status 看状态和日志，--pair 重新显示二维码，--stop 停止。"
+  exit 0
+fi
+
 say ""
 say "正在启动 orbit-bridge，用 Orbit App 扫下面的二维码配对。按 Ctrl+C 停止。"
 cd "$BRIDGE_DIR"
-exec node src/bridge.js --agent-cmd "$AGENT_CMD" ${ADV_ARGS[@]+"${ADV_ARGS[@]}"} "${WS_ARGS[@]}" ${PASS[@]+"${PASS[@]}"}
+[[ "$ROTATE" == "1" ]] && BRIDGE_ARGS+=(--rotate-key)
+exec "$NODE_BIN" "${BRIDGE_ARGS[@]}"

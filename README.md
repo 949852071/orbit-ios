@@ -87,6 +87,29 @@ git clone https://github.com/949852071/orbit-ios.git && bash orbit-ios/start-bri
 
 想让它常驻，可以用 tmux 或 systemd 跑这个脚本。
 
+### 让桥接一直在后台运行（Linux）
+
+推荐装成 systemd 服务，开机自动启动，出错自动重启，关掉终端也不会停：
+
+```bash
+bash orbit-ios/start-bridge.sh --install-service
+```
+
+第一次会先走完安装、登录和选目录，然后装好服务并显示配对二维码。常用命令：
+
+| 命令 | 作用 |
+| --- | --- |
+| `bash orbit-ios/start-bridge.sh --status` | 看服务状态和最近日志（完整日志：`journalctl -u orbit-bridge -f`） |
+| `bash orbit-ios/start-bridge.sh --pair` | 重新显示配对二维码 |
+| `bash orbit-ios/start-bridge.sh --pair --rotate-key` | 换新密钥并重启服务，旧配对全部作废 |
+| `bash orbit-ios/start-bridge.sh --stop` | 停止后台运行 |
+| `bash orbit-ios/start-bridge.sh --uninstall-service` | 删除服务 |
+| `git -C orbit-ios pull && systemctl restart orbit-bridge` | 更新后重启 |
+
+想换工作区或端口，带上新参数再跑一次 `--install-service` 就会覆盖旧服务。
+
+没有 systemd 的系统（某些容器、OpenRC 等）用后备方式：`bash orbit-ios/start-bridge.sh --daemon`。它用 nohup 在后台运行，日志写在 `~/.orbit-bridge/bridge.log`，`--status`、`--pair`、`--stop` 一样能用，只是重启电脑后要再运行一次。
+
 ## 第一步（Windows）：一键脚本
 
 在 PowerShell 里运行：
@@ -119,6 +142,21 @@ Windows 版会做这些事：
 - **思考强度：** 当前模型支持时才出现。
 
 这些选项都由 agy 在新建会话时报给 App，账号不支持的选项不会显示。你在 agy 里配置的 `/permissions` 允许、拒绝规则始终优先。完全跳过审批的 `--dangerously-skip-permissions` 没有放进 App，因为它会让代理不经确认执行任何操作。真要用，可以在电脑上用 `--agent-cmd "agy acp --dangerously-skip-permissions"` 启动桥接，官方建议只在沙箱或一次性环境里这么做。
+
+## 会话管理、审阅、文件和终端
+
+- **会话列表：** 可以按「全部 / 正在运行 / 已置顶 / 未读 / 已归档」筛选，按标题和对话内容搜索，下拉或点刷新按钮更新。左滑置顶或标为未读，右滑归档，长按可以重命名或复制会话 ID。名字、置顶和归档保存在电脑的 `~/.orbit-bridge/sessions.json`，换手机也在。未读状态只记在这台 iPhone 上。
+- **会话菜单：** 重命名、置顶、标为未读、归档，复制整段对话、最后一条回复或会话 ID，查看用量。
+- **审阅：** 列出代理在这个会话里改过的文件和改动，还有工作区里 Git 未提交的改动，按文件看差异。
+- **文件：** 浏览工作区里的文件夹，打开文本文件（只读，最多显示 512 KB），可以复制全文。手机只能看 `-w` 允许的目录，越界的路径会被拒绝。
+- **终端：** 默认用「交给代理运行」，命令会作为一条消息发给代理，按当前审批模式先问你。电脑端用 `--allow-terminal` 启动后，才会出现「直接运行」：每次都要在手机上确认，命令在工作区里立刻执行，不经过代理，30 分钟没结束会被停掉。
+- **用量：** 显示代理报告的这个会话的用量。账号额度 ACP 接口不提供，要在电脑上的 agy 里输入 `/usage` 看。
+
+## 版本号和下载
+
+- 每次构建版本号都会变：App 版本是 `0.2.<构建编号>`，构建号就是 GitHub Actions 的运行编号，设置 → 关于里能看到。
+- App 和桥接程序会核对消息格式版本，一边旧了会在电脑页面提示你更新哪一边。
+- main 上每次构建成功，都会自动发一个 Release，把 `Orbit-<版本>-unsigned.ipa` 直接挂上去：https://github.com/949852071/orbit-ios/releases 。仓库是私有的，在手机上下载前要先在浏览器里登录 GitHub。
 
 ## 用域名和 wss 连接（推荐公网服务器这么做）
 
@@ -171,12 +209,9 @@ bash start-bridge.sh --tls-cert /etc/letsencrypt/live/n.example.com/fullchain.pe
 
 云端没有 Xcode，所以这里给的是源码加自动打包方案。两种方式任选：
 
-### 方式 A：GitHub Actions 自动打（不需要 Mac）
+### 方式 A：从 Release 直接下载（推荐）
 
-1. 把整个文件夹推到你的 GitHub 仓库（私有仓库也行）。
-2. 打开仓库的 Actions → 「构建未签名 IPA」→ Run workflow。
-3. 跑完后在这次运行的 Artifacts 里下载 `Orbit-unsigned-ipa`，解压得到 `Orbit-unsigned.ipa`。
-4. 打 `v0.1.0` 这样的标签时，IPA 会自动挂到 Release 上。
+打开 https://github.com/949852071/orbit-ios/releases ，下载最新版本里的 `Orbit-<版本>-unsigned.ipa`。仓库是私有的，要先登录 GitHub。每次往 main 推代码，GitHub Actions 都会自动打新版本并发布。
 
 ### 方式 B：在自己的 Mac 上打
 
