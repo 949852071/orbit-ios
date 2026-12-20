@@ -60,7 +60,6 @@ iPhone (Orbit App)  ──加密 WebSocket──►  电脑 (orbit-bridge)  ─�
 git clone https://github.com/949852071/orbit-ios.git && bash orbit-ios/start-bridge.sh
 ```
 
-仓库是私有的，clone 时 git 会要你登录 GitHub（用户名加 Personal Access Token），装了 GitHub CLI 也可以用 `gh repo clone 949852071/orbit-ios`。
 
 脚本会自动做完这些事，缺什么装什么：
 
@@ -119,7 +118,7 @@ bash orbit-ios/start-bridge.sh --install-service
 git clone https://github.com/949852071/orbit-ios.git; powershell -ExecutionPolicy Bypass -File orbit-ios\start-bridge.ps1
 ```
 
-没装 git 的话，可以登录 GitHub 后在仓库页面点 Code → Download ZIP，解压后双击 `start-bridge.cmd`。
+没装 git 的话，可以在仓库页面点 Code → Download ZIP，解压后双击 `start-bridge.cmd`。
 
 Windows 版会做这些事：
 
@@ -182,7 +181,7 @@ powershell -ExecutionPolicy Bypass -File orbit-ios\start-bridge.ps1 -InstallAuto
 
 - 每次构建版本号都会变：App 版本是 `0.2.<构建编号>`，构建号就是 GitHub Actions 的运行编号，设置 → 关于里能看到。
 - App 和桥接程序会核对消息格式版本，一边旧了会在电脑页面提示你更新哪一边。
-- main 上每次构建成功，都会自动发一个 Release，把 `Orbit-<版本>-unsigned.ipa` 直接挂上去：https://github.com/949852071/orbit-ios/releases 。仓库是私有的，在手机上下载前要先在浏览器里登录 GitHub。
+- main 上每次构建成功，都会自动发一个 Release，把 `Orbit-<版本>-unsigned.ipa` 直接挂上去：https://github.com/949852071/orbit-ios/releases 。不用登录 GitHub，手机浏览器打开就能下载。
 
 ## 会话记录的缓存
 
@@ -245,7 +244,7 @@ bash start-bridge.sh --tls-cert /etc/letsencrypt/live/n.example.com/fullchain.pe
 
 ### 方式 A：从 Release 直接下载（推荐）
 
-打开 https://github.com/949852071/orbit-ios/releases ，下载最新版本里的 `Orbit-<版本>-unsigned.ipa`。仓库是私有的，要先登录 GitHub。每次往 main 推代码，GitHub Actions 都会自动打新版本并发布。
+打开 https://github.com/949852071/orbit-ios/releases ，下载最新版本里的 `Orbit-<版本>-unsigned.ipa`。每次往 main 推代码，GitHub Actions 都会自动打新版本并发布。
 
 ### 方式 B：在自己的 Mac 上打
 
