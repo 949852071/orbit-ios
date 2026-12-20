@@ -145,9 +145,10 @@ git clone https://github.com/949852071/orbit-ios.git; powershell -ExecutionPolic
 Windows 版会做这些事：
 
 1. 没有 Node.js 18 以上的版本时，从 nodejs.org 下载官方 zip 包，校验 SHA-256 后放到 `%USERPROFILE%\.orbit-bridge\node`，不需要管理员权限。
-2. 没装 Antigravity CLI 时，会让你到[官方文档](https://antigravity.google/docs/getting-started)的 Windows（PowerShell）标签里复制安装命令。我没能读到那条命令的原文，所以脚本不替你下载，免得用错来源。
+2. 没装 Antigravity CLI 时，用官方命令安装：`irm https://antigravity.google/cli/install.ps1 | iex`（装到 `%LOCALAPPDATA%\agy\bin\agy.exe`，刚装完不用重开终端）。
 3. 装好 orbit-bridge 的依赖，用 `agy login --status` 检查登录，没登录就打开浏览器登录。
-4. 问你允许手机打开哪些目录（多个用英文分号隔开），记住后启动，显示配对二维码。第一次运行 Windows 防火墙可能会弹窗，允许「专用网络」就行。
+4. 问你允许手机打开哪些目录（多个用英文分号隔开），记住后启动，显示配对二维码。二维码里的地址取有默认网关的物理网卡，会跳过 VPN / 代理的 tun 网卡、WSL、Hyper-V、Docker 等虚拟网卡；选得不对就加 `--advertise 192.168.x.x`。
+5. 检查 Windows 防火墙：发现有规则在拦截 node.exe 的入站连接（以前在弹窗里点过取消就会留下），或者网络被标成了「公用网络」，会提示原因和修复命令（要管理员权限，脚本不替你改）。第一次运行防火墙可能会弹窗，允许「专用网络」就行。
 
 参数：`-Workspace D:\code\a,D:\code\b`、`-Reset`、`-Check`，其余（`--port`、`--rotate-key`、`--public-url` 等）原样传给桥接程序。
 
@@ -160,7 +161,7 @@ powershell -ExecutionPolicy Bypass -File orbit-ios\start-bridge.ps1 -InstallAuto
 装好以后，每次登录 Windows 都会在后台悄悄运行一个看守程序，不弹窗口：
 
 - Antigravity 桌面版（`Antigravity.exe`）或命令行 `agy` 开着时，自动启动 orbit-bridge，手机就能连上。
-- 都关掉 15 秒后，自动停掉 orbit-bridge。
+- 完全退出 15 秒后，自动停掉 orbit-bridge。注意 Antigravity 桌面版只关窗口不算退出，它还在后台运行，要在任务栏右下角的托盘图标里选「退出」。
 - orbit-bridge 意外退出会自动重启。
 
 不需要管理员权限。能注册计划任务就用计划任务，不行就放进「启动」文件夹。
@@ -207,7 +208,7 @@ powershell -ExecutionPolicy Bypass -File orbit-ios\start-bridge.ps1 -InstallAuto
 
 ## 会话记录的缓存
 
-- **电脑上：** 每个会话的记录存在 `~/.orbit-bridge/history/`（每个会话最多保留最近 3000 条），桥接或电脑重启后，旧会话照样在列表里，内容也能看。往旧会话发消息时，桥接会先让代理恢复这个会话，再接着聊，代理重放的旧内容不会重复出现。
+- **电脑上：** 每个会话的记录存在 `~/.orbit-bridge/history/`（每个会话最多保留最近 3000 条），桥接或电脑重启后，旧会话照样在列表里，内容也能看。往旧会话发消息时，桥接会先让代理恢复这个会话，再接着聊，代理重放的旧内容不会重复出现。恢复失败也不会动电脑上已有的记录。
 - **手机上：** 会话列表和对话记录缓存在这台 iPhone 上。没连上电脑、重开 App 时都能直接看，页面上会提示你看的是缓存。电脑上的记录更全时以电脑为准，电脑那边没有了就保留手机上的。
 - 设置 → 通用里可以清除手机上的缓存，电脑上的记录不受影响。
 - **图片：** 会话里发出的图片显示成缩略图，点一下全屏看，能双指缩放、双击还原、分享或存到相册。图片存在电脑的 `~/.orbit-bridge/images/` 和手机的缓存里，换手机或清掉缓存后，连上电脑会自动取回。
@@ -297,7 +298,7 @@ bash start-bridge.sh --tls-cert /etc/letsencrypt/live/n.example.com/fullchain.pe
 
 ## 安全
 
-- 每条消息都用 32 字节的配对密钥做 AES-256-GCM 加密，带时间戳和随机数，电脑端拒绝密钥不对、时间差超过 5 分钟或重复的消息，连续失败 10 次的地址封 10 分钟。
+- 每条消息都用 32 字节的配对密钥做 AES-256-GCM 加密，带时间戳和随机数，电脑端拒绝密钥不对、时间差超过 5 分钟或重复的消息（换一个连接重发也算重复），连续失败 10 次的地址封 10 分钟。
 - 配对链接等于这台电脑上代理的控制权，只在自己的设备之间传。怀疑泄露就用 `--rotate-key` 重启。
 - 手机只能在 `-w` 列出的目录里开会话。代理本身能做什么，还要看 agy 的权限设置。
 - 因为消息自带加密，App 允许连接非 HTTPS 的地址（局域网、Tailscale 地址、ws:// 直连）。放在公网上更推荐用 wss，见上面「用域名和 wss 连接」。
