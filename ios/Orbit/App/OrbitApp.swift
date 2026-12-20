@@ -12,7 +12,10 @@ struct OrbitApp: App {
                 .environmentObject(store)
                 .environmentObject(router)
                 .onOpenURL { url in router.handle(url) }
-                .onAppear { Notifier.shared.requestPermission() }
+                .onAppear {
+                    if !ScreenshotMode.isActive { Notifier.shared.requestPermission() }
+                    ScreenshotMode.bootstrap(store: store, router: router)
+                }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { store.reconnectAll() }

@@ -6,9 +6,10 @@ struct MachinesView: View {
     @EnvironmentObject private var router: Router
     @State private var showPairing = false
     @State private var pairPrefill: String?
+    @State private var path: [Machine] = []
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             Group {
                 if store.machines.isEmpty {
                     emptyState
@@ -43,6 +44,12 @@ struct MachinesView: View {
             }
             .sheet(isPresented: $showPairing) {
                 PairingView(prefill: pairPrefill)
+            }
+            .task {
+                if ScreenshotMode.opensMachine, path.isEmpty {
+                    for _ in 0..<20 where store.machines.isEmpty { try? await Task.sleep(for: .milliseconds(200)) }
+                    if let m = store.machines.first { path = [m] }
+                }
             }
             .onChange(of: router.pendingPairLink) { _, link in
                 guard let link else { return }

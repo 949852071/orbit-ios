@@ -1,0 +1,105 @@
+name: App 截图（给使用指南用）
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'ios/**'
+      - 'tools/screenshots/**'
+      - '.github/workflows/screenshots.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: screenshots
+  cancel-in-progress: true
+
+jobs:
+  shots:
+    name: 在模拟器里连上示例电脑并截图
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: 启动示例桥接程序（示例代理，不连任何真实服务）
+        run: |
+          (cd bridge && npm install --omit=dev --no-audit --no-fund)
+          mkdir -p /tmp/demo/my-app/src
+          printf '# my-app\n' > /tmp/demo/my-app/README.md
+          printf 'const port = process.env.PORT || 3000;\n' > /tmp/demo/my-app/src/server.js
+          ARGS=(--port 8765 --host 127.0.0.1 --advertise 127.0.0.1 --name "我的电脑" --config-dir /tmp/demo-cfg -w /tmp/demo/my-app)
+          nohup node bridge/src/bridge.js "${ARGS[@]}" --no-qr --agent-cmd "node $PWD/tools/screenshots/demo-agent.js" > /tmp/bridge.log 2>&1 &
+          sleep 3
+          LINK=$(node bridge/src/bridge.js "${ARGS[@]}" --print-pair --no-qr | grep -o 'orbit://pair[^ ]*')
+          echo "::add-mask::${LINK#*#k=}"
+          echo "LINK=$LINK" >> "$GITHUB_ENV"
+          node tools/screenshots/seed.js "$LINK"
+
+      - name: 准备模拟器
+        run: |
+          read -r UDID < <(python3 - <<'PY'
+          import json, re, subprocess
+          rt = json.loads(subprocess.check_output(['xcrun', 'simctl', 'list', 'runtimes', '-j']))['runtimes']
+          ios = [r for r in rt if r.get('isAvailable') and r['identifier'].startswith('com.apple.CoreSimulator.SimRuntime.iOS')]
+          ios.sort(key=lambda r: [int(x) for x in r['version'].split('.')])
+          runtime = ios[-1]
+          names = [d['name'] for d in runtime.get('supportedDeviceTypes', [])]
+          pro = [n for n in names if re.fullmatch(r'iPhone \d+ Pro', n)] or [n for n in names if n.startswith('iPhone')]
+          pro.sort(key=lambda n: int(re.search(r'\d+', n).group()) if re.search(r'\d+', n) else 0)
+          dev = next(d for d in runtime['supportedDeviceTypes'] if d['name'] == pro[-1])
+          udid = subprocess.check_output(['xcrun', 'simctl', 'create', 'OrbitShots', dev['identifier'], runtime['identifier']]).decode().strip()
+          print(udid)
+          PY
+          )
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl ui "$UDID" appearance light
+          xcrun simctl status_bar "$UDID" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3 --operatorName ''
+
+      - name: 构建并安装 App
+        run: |
+          xcodebuild -project ios/Orbit.xcodeproj -scheme Orbit -configuration Debug \
+            -sdk iphonesimulator -destination "id=$UDID" -derivedDataPath build/sim \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= build -quiet
+          xcrun simctl install "$UDID" build/sim/Build/Products/Debug-iphonesimulator/Orbit.app
+
+      - name: 截图
+        run: |
+          BUNDLE=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' build/sim/Build/Products/Debug-iphonesimulator/Orbit.app/Info.plist)
+          mkdir -p docs/images
+          shot() {
+            local screen=$1 out=$2
+            SIMCTL_CHILD_ORBIT_SHOT_SCREEN="$screen" SIMCTL_CHILD_ORBIT_SHOT_PAIR="$LINK" \
+              xcrun simctl launch --terminate-running-process "$UDID" "$BUNDLE" >/dev/null
+            sleep 10
+            xcrun simctl io "$UDID" screenshot "docs/images/$out.png"
+            sips -Z 1100 "docs/images/$out.png" >/dev/null
+          }
+          shot machines app-machines
+          shot detail app-machine
+          shot session app-session
+          shot settings app-settings
+          xcrun simctl ui "$UDID" appearance dark
+          shot session app-session-dark
+          ls -la docs/images
+          tail -n 20 /tmp/bridge.log
+
+      - name: 提交截图
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/images/app-*.png
+          if git diff --cached --quiet; then echo '截图没有变化'; exit 0; fi
+          git commit -m 'Update app screenshots [skip ci]'
+          for i in 1 2 3; do git pull --rebase -q origin main && git push origin HEAD:main && break; sleep 5; done

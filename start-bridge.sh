@@ -396,7 +396,7 @@ UNIT
   say "  查看状态和日志：bash $SCRIPT_DIR/start-bridge.sh --status"
   say "  重新显示二维码：bash $SCRIPT_DIR/start-bridge.sh --pair"
   say "  换新密钥：      bash $SCRIPT_DIR/start-bridge.sh --pair --rotate-key"
-  say "  更新后重启：    git -C $SCRIPT_DIR pull && systemctl restart $SERVICE"
+  say "  更新并重启：    bash $SCRIPT_DIR/install.sh"
   say "  删除服务：      bash $SCRIPT_DIR/start-bridge.sh --uninstall-service"
   exit 0
 fi

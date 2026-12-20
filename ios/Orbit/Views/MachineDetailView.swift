@@ -39,6 +39,12 @@ struct MachineDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { try? await client.refreshSessions() }
         .onAppear { client.connect() }
+        .onChange(of: client.sessions) { _, list in
+            if ScreenshotMode.opensSession, openedSession == nil,
+               let s = list.filter({ !$0.archived }).sorted(by: { a, b in a.pinned != b.pinned ? a.pinned : a.updatedAt > b.updatedAt }).first {
+                openedSession = s
+            }
+        }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {

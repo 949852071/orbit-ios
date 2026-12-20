@@ -398,6 +398,7 @@ if ($InstallAutostart) {
   Write-Host '  start-bridge.ps1 -Pair                 再显示一次配对二维码'
   Write-Host '  start-bridge.ps1 -Stop                 停掉后台（下次登录还会自动启动）'
   Write-Host '  start-bridge.ps1 -UninstallAutostart   取消开机自启'
+  Write-Host '  更新并重启：再运行一次 irm https://raw.githubusercontent.com/949852071/orbit-ios/main/install.ps1 | iex'
   exit 0
 }
 
