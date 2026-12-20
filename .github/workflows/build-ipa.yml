@@ -24,6 +24,11 @@ jobs:
           node-version: 22
       - run: npm install --no-audit --no-fund
       - run: npm test
+      - name: 给一键安装脚本准备本地分支
+        # 安装脚本从本地仓库 clone 时要一个分支名；PR 的检出是游离的合并提交，没有 main 分支
+        run: |
+          git branch -f ci-head HEAD
+          echo "ORBIT_BRANCH=ci-head" >> "$GITHUB_ENV"
       - name: 一键脚本语法和环境检查
         working-directory: .
         run: |
@@ -86,6 +91,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: 给一键安装脚本准备本地分支
+        shell: bash
+        run: |
+          git branch -f ci-head HEAD
+          echo "ORBIT_BRANCH=ci-head" >> "$GITHUB_ENV"
       - name: 桥接程序测试
         working-directory: bridge
         run: |
