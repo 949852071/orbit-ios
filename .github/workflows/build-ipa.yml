@@ -38,6 +38,45 @@ jobs:
           cat install.sh | bash
           test -d /tmp/orbit-inst/.git
           cat install.sh | bash
+      - name: 在真终端里 curl | bash（复现过「代码已是最新」之后卡住的问题）
+        working-directory: .
+        timeout-minutes: 8
+        run: |
+          export ORBIT_REPO_URL="$GITHUB_WORKSPACE" ORBIT_DIR="$HOME/orbit-tty" ORBIT_MODE=daemon ORBIT_CONFIG_DIR="$HOME/.orbit-tty"
+          export ORBIT_AGENT_CMD="node $GITHUB_WORKSPACE/bridge/test/mock-agent.js"
+          URL="https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/install.sh"
+          mkdir -p "$HOME/ws-tty"
+          for i in 1 2; do
+            timeout 240 script -qefc "curl -fsSL '$URL' | bash -s -- -w '$HOME/ws-tty' --port 18991 --no-qr" /dev/null < <(sleep 400) | tee /tmp/tty-run.log
+            grep -q '桥接已在后台运行' /tmp/tty-run.log || { echo "run $i did not finish"; exit 1; }
+          done
+          bash "$HOME/orbit-tty/start-bridge.sh" --stop
+      - name: 真正的 curl | bash 装成 systemd 服务，代理不理 SIGTERM 时再运行一次也不能卡住
+        working-directory: .
+        timeout-minutes: 10
+        run: |
+          printf '#!/bin/bash\ntrap "" TERM\n( trap "" TERM; while true; do sleep 1; done ) &\nexec node %s/bridge/test/mock-agent.js\n' "$GITHUB_WORKSPACE" > /tmp/stubborn-agent.sh
+          chmod +x /tmp/stubborn-agent.sh
+          export ORBIT_REPO_URL="$GITHUB_WORKSPACE" ORBIT_DIR="$HOME/orbit-svc" ORBIT_AGENT_CMD="/tmp/stubborn-agent.sh"
+          URL="https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/install.sh"
+          mkdir -p "$HOME/ws"
+          start=$SECONDS
+          timeout 300 bash -c "curl -fsSL '$URL' | bash -s -- -w '$HOME/ws' --port 18990 --no-qr" < /dev/null
+          echo "first run: $((SECONDS - start))s"
+          systemctl is-active orbit-bridge
+          sleep 5
+          pgrep -f 'sleep 1' >/dev/null || { echo 'stubborn child did not start'; exit 1; }
+          start=$SECONDS
+          timeout 120 bash -c "curl -fsSL '$URL' | bash -s -- --port 18990 --no-qr" < /dev/null
+          took=$((SECONDS - start))
+          echo "second run: ${took}s"
+          [ "$took" -lt 60 ] || { echo 'second run took too long'; exit 1; }
+          systemctl is-active orbit-bridge
+          start=$SECONDS
+          bash "$HOME/orbit-svc/start-bridge.sh" --stop
+          echo "stop: $((SECONDS - start))s"
+          [ $((SECONDS - start)) -lt 30 ]
+          bash "$HOME/orbit-svc/start-bridge.sh" --uninstall-service
 
   windows-test:
     name: Windows 上的桥接程序和一键脚本

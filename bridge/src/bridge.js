@@ -150,6 +150,21 @@ function splitCommand(cmd) {
 }
 
 // ---------------------------------------------------------------- ACP 代理
+/** 结束一个子进程和它拉起的所有进程。 */
+function killTree(proc, signal = 'SIGTERM', group = false) {
+  if (!proc || !proc.pid) return;
+  if (process.platform === 'win32') {
+    if (proc.exitCode === null && proc.signalCode === null) {
+      execFile('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { windowsHide: true }, () => {});
+    }
+    return;
+  }
+  // 代理在自己的进程组里：即使它本身已经退出，组里留下的子进程也要一起结束
+  if (group) { try { process.kill(-proc.pid, signal); return; } catch (_) { /* 组里没人了 */ } }
+  if (proc.exitCode !== null || proc.signalCode !== null) return;
+  try { proc.kill(signal); } catch (_) { /* 已经退出了 */ }
+}
+
 class AcpAgent {
   constructor(cmdline, handlers) {
     this.cmdline = cmdline;
@@ -178,7 +193,7 @@ class AcpAgent {
     const isWin = process.platform === 'win32';
     const proc = isWin
       ? spawn(this.cmdline, [], { stdio: ['pipe', 'pipe', 'pipe'], shell: true, env: process.env, windowsHide: true })
-      : spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'], env: process.env });
+      : spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'], env: process.env, detached: true }); // 自己一个进程组，停的时候连子进程一起停
     this.proc = proc;
     this.buffer = '';
     proc.stdout.setEncoding('utf8');
@@ -228,7 +243,11 @@ class AcpAgent {
   }
 
   stop() {
-    if (this.proc) this.proc.kill();
+    const proc = this.proc;
+    if (!proc) return;
+    killTree(proc, 'SIGTERM', true);
+    // 代理或它的子进程不理 SIGTERM 的话，1.5 秒后强制结束，免得服务停不下来
+    setTimeout(() => killTree(proc, 'SIGKILL', true), 1500).unref();
   }
 
   _onData(chunk) {
@@ -1052,7 +1071,19 @@ if (require.main === module) {
       }
     })
     .catch((e) => console.error(`[orbit] 代理暂时没起来：${e.message}（手机连上后会再试）`));
-  const shutdown = () => { bridge.agent.stop(); process.exit(0); };
+  let stopping = false;
+  const shutdown = () => {
+    if (stopping) return;
+    stopping = true;
+    const proc = bridge.agent.proc;
+    bridge.agent.stop();
+    if (bridge.login) killTree(bridge.login, 'SIGKILL');
+    const finish = () => { killTree(proc, 'SIGKILL', true); process.exit(0); };
+    if (!proc) process.exit(0);
+    if (proc.exitCode !== null || proc.signalCode !== null) return setTimeout(finish, 300);
+    proc.once('exit', () => setTimeout(finish, 300));
+    setTimeout(finish, 2000);
+  };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
 }

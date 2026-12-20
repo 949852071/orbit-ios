@@ -37,6 +37,9 @@ info() { printf '  \033[36m…\033[0m %s\n' "$*"; }
 warn() { printf '  \033[33m!\033[0m %s\n' "$*"; }
 die()  { printf '  \033[31m✗\033[0m %s\n' "$*" >&2; exit 1; }
 interactive() { [[ -t 0 && -t 1 ]]; }
+# 给可能卡住的命令加超时：tmo 秒数 命令...
+tmo() { local t=$1; shift; if command -v timeout >/dev/null 2>&1; then timeout "$t" "$@"; else "$@"; fi; }
+CURL=(curl -fsSL --connect-timeout 15 --retry 2)
 
 [[ "$(uname -s)" == "Linux" ]] || die "这个脚本只支持 Linux。"
 
@@ -109,11 +112,19 @@ fi
 if [[ "$MODE" == "stop" ]]; then
   stopped=0
   if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet "$SERVICE" 2>/dev/null; then
-    $SUDO systemctl stop "$SERVICE" && stopped=1
+    info "正在停止 systemd 服务 $SERVICE（最多等 20 秒）"
+    if ! tmo 20 $SUDO systemctl stop "$SERVICE"; then
+      warn "服务 20 秒内没停下来，强制结束"
+      $SUDO systemctl kill -s KILL "$SERVICE" 2>/dev/null || true
+      tmo 10 $SUDO systemctl stop "$SERVICE" 2>/dev/null || true
+    fi
+    stopped=1
     ok "已停止 systemd 服务（开机还会自动启动，不想要就用 --uninstall-service）"
   fi
   if pid=$(daemon_pid); then
     kill "$pid" && stopped=1
+    for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
+    kill -0 "$pid" 2>/dev/null && kill -9 "$pid" 2>/dev/null
     rm -f "$PID_FILE"
     ok "已停止后台进程 $pid"
   fi
@@ -190,11 +201,11 @@ install_node() {
   local tmp
   tmp=$(mktemp -d)
   info "从 nodejs.org 下载 Node.js（$NODE_LINE，linux-$arch）"
-  curl -fsSL "$base/SHASUMS256.txt" -o "$tmp/SHASUMS256.txt" || die "下载 Node.js 校验文件失败，检查一下网络。"
+  "${CURL[@]}" "$base/SHASUMS256.txt" -o "$tmp/SHASUMS256.txt" || die "下载 Node.js 校验文件失败，检查一下网络。"
   local file
   file=$(grep -oE "node-v[0-9.]+-linux-$arch\.tar\.xz" "$tmp/SHASUMS256.txt" | head -n1)
   [[ -n "$file" ]] || die "nodejs.org 上没有 linux-$arch 的包。"
-  curl -fL --progress-bar "$base/$file" -o "$tmp/$file" || die "下载 Node.js 失败，检查一下网络。"
+  curl -fL --connect-timeout 15 --retry 2 --max-time 900 --progress-bar "$base/$file" -o "$tmp/$file" || die "下载 Node.js 失败，检查一下网络。"
   (cd "$tmp" && grep " $file\$" SHASUMS256.txt | sha256sum -c --status) || die "Node.js 安装包校验不通过，已停止。"
   rm -rf "$NODE_HOME"
   mkdir -p "$NODE_HOME"
@@ -224,26 +235,28 @@ if [[ -n "${ORBIT_AGENT_CMD:-}" ]]; then
 else
   if ! command -v agy >/dev/null 2>&1; then
     info "没找到 agy，用官方安装命令安装 Antigravity CLI：$AGY_INSTALL_URL"
-    curl -fsSL "$AGY_INSTALL_URL" | bash || die "Antigravity CLI 安装失败。可以手动运行：curl -fsSL $AGY_INSTALL_URL | bash"
+    "${CURL[@]}" "$AGY_INSTALL_URL" | bash || die "Antigravity CLI 安装失败。可以手动运行：curl -fsSL $AGY_INSTALL_URL | bash"
     hash -r
     command -v agy >/dev/null 2>&1 || die "装完还是找不到 agy，请确认 ~/.local/bin 在 PATH 里。"
   fi
-  agy acp --help >/dev/null 2>&1 || die "这个版本的 agy 不支持 acp，请先升级：curl -fsSL $AGY_INSTALL_URL | bash"
-  ok "Antigravity CLI：$(agy --version 2>/dev/null | head -n1)（$(command -v agy)）"
+  info "检查 Antigravity CLI"
+  tmo 30 agy acp --help >/dev/null 2>&1 </dev/null || die "这个版本的 agy 不支持 acp，请先升级：curl -fsSL $AGY_INSTALL_URL | bash"
+  ok "Antigravity CLI：$(tmo 15 agy --version 2>/dev/null </dev/null | head -n1)（$(command -v agy)）"
   AGENT_CMD="$(command -v agy) acp"
 fi
 
 # ------------------------------------------------------------ npm 依赖
 if [[ ! -d "$BRIDGE_DIR/node_modules/ws" || ! -d "$BRIDGE_DIR/node_modules/qrcode-terminal" ]]; then
   info "安装 orbit-bridge 的依赖（只装在 bridge 文件夹里）"
-  (cd "$BRIDGE_DIR" && npm install --omit=dev --no-audit --no-fund --loglevel=error) \
+  (cd "$BRIDGE_DIR" && tmo 900 npm install --omit=dev --no-audit --no-fund --loglevel=error --no-update-notifier </dev/null) \
     || die "依赖安装失败。网络不好的话可以先换镜像：npm config set registry https://registry.npmmirror.com"
 fi
 ok "orbit-bridge 依赖已就绪"
 
 # ------------------------------------------------------------ 登录
 if [[ -z "${ORBIT_AGENT_CMD:-}" ]]; then
-  if agy login --status >/dev/null 2>&1; then
+  info "检查 Antigravity 登录状态"
+  if tmo 30 agy login --status >/dev/null 2>&1 </dev/null; then
     ok "Antigravity 已登录"
   elif interactive; then
     say ""
@@ -255,9 +268,9 @@ if [[ -z "${ORBIT_AGENT_CMD:-}" ]]; then
       say "  这台机器没有图形界面。下面会显示一个链接，在手机或别的电脑上打开登录，再把授权码粘贴回来。"
       agy login --no-browser || true
     fi
-    if agy login --status >/dev/null 2>&1; then ok "登录成功"; else warn "还没登录成功，之后也可以在手机 App 里点「登录」，或者运行 agy login"; fi
+    if tmo 30 agy login --status >/dev/null 2>&1 </dev/null; then ok "登录成功"; else warn "还没登录成功，之后也可以在手机 App 里点「登录」，或者运行 agy login"; fi
   else
-    warn "Antigravity 还没登录。请运行 agy login（没有图形界面用 agy login --no-browser）"
+    warn "Antigravity 还没登录（现在没有可交互的终端，没法带你登录）。之后在手机 App 里点「登录」，或者运行 agy login（没有图形界面用 agy login --no-browser）"
   fi
 fi
 
@@ -300,6 +313,7 @@ else
     [[ ${#WS[@]} -gt 0 ]] || die "没有可用的目录。"
   else
     WS+=("$DEFAULT_WS")
+    warn "没有可交互的终端，项目目录先用 $DEFAULT_WS。要换的话加上 -w 目录 再运行一次。"
   fi
 fi
 printf '%s\n' "${WS[@]}" > "$WS_FILE"
@@ -311,7 +325,7 @@ for d in "${WS[@]}"; do WS_ARGS+=(-w "$d"); done
 # ------------------------------------------------------------ Tailscale
 ADV_ARGS=()
 if [[ " ${PASS[*]+${PASS[*]}} " != *" --advertise "* ]] && command -v tailscale >/dev/null 2>&1; then
-  TS_IP=$(tailscale ip -4 2>/dev/null | head -n1 || true)
+  TS_IP=$(tmo 5 tailscale ip -4 2>/dev/null | head -n1 || true)
   if [[ -n "$TS_IP" ]]; then
     ADV_ARGS=(--advertise "$TS_IP")
     ok "检测到 Tailscale，二维码里用 $TS_IP，出门在外也能连"
@@ -334,7 +348,7 @@ if [[ "$MODE" == "pair" ]]; then
   if [[ "$ROTATE" == "1" ]]; then
     "$NODE_BIN" "${BRIDGE_ARGS[@]}" --rotate-key --print-pair
     if service_active; then
-      $SUDO systemctl restart "$SERVICE"
+      tmo 30 $SUDO systemctl restart "$SERVICE" || $SUDO systemctl kill -s KILL "$SERVICE"
       ok "已换新密钥并重启后台服务，旧的手机配对已作废，请在 App 里删掉旧的再扫上面的码。"
     elif pid=$(daemon_pid); then
       kill "$pid"; sleep 1
@@ -374,6 +388,7 @@ WorkingDirectory=$BRIDGE_DIR
 ExecStart=$EXEC --no-qr
 Restart=always
 RestartSec=3
+TimeoutStopSec=10
 
 [Install]
 WantedBy=multi-user.target
@@ -383,8 +398,13 @@ UNIT
   printf '%s\n' "$UNIT" | $SUDO tee "$UNIT_FILE" >/dev/null
   $SUDO systemctl daemon-reload
   $SUDO systemctl enable "$SERVICE" >/dev/null 2>&1
-  $SUDO systemctl restart "$SERVICE"
-  sleep 2
+  info "正在启动后台服务（最多等 30 秒）"
+  if ! tmo 30 $SUDO systemctl restart "$SERVICE"; then
+    warn "旧的服务 30 秒内没停下来，强制结束后再启动"
+    $SUDO systemctl kill -s KILL "$SERVICE" 2>/dev/null || true
+    tmo 30 $SUDO systemctl restart "$SERVICE" || warn "服务还是没能重启，看看日志：journalctl -u $SERVICE -n 50"
+  fi
+  for _ in 1 2 3 4 5; do systemctl is-active --quiet "$SERVICE" && break; sleep 1; done
   if systemctl is-active --quiet "$SERVICE"; then
     ok "后台服务已启动，开机会自动运行，出错会自动重启。"
   else
