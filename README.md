@@ -45,6 +45,7 @@ iPhone (Orbit App)  ──加密 WebSocket──►  电脑 (orbit-bridge)  ─�
 | `ios/Orbit/` | SwiftUI 源码（iOS 17+） |
 | `start-bridge.sh` | Linux 一键安装并启动电脑端 |
 | `start-bridge.ps1` / `start-bridge.cmd` | Windows 一键安装并启动电脑端 |
+| `scripts/orbit-watch.ps1` | Windows 后台看守程序，跟着 Antigravity 启动和停止桥接 |
 | `bridge/` | 电脑端桥接程序（Node.js 18+） |
 | `scripts/build_unsigned_ipa.sh` | 在 Mac 上打未签名 IPA |
 | `.github/workflows/build-ipa.yml` | GitHub Actions：用 macOS 机器自动打 IPA |
@@ -128,6 +129,31 @@ Windows 版会做这些事：
 4. 问你允许手机打开哪些目录（多个用英文分号隔开），记住后启动，显示配对二维码。第一次运行 Windows 防火墙可能会弹窗，允许「专用网络」就行。
 
 参数：`-Workspace D:\code\a,D:\code\b`、`-Reset`、`-Check`，其余（`--port`、`--rotate-key`、`--public-url` 等）原样传给桥接程序。
+
+### 跟着 Antigravity 自动启动（Windows）
+
+```powershell
+powershell -ExecutionPolicy Bypass -File orbit-ios\start-bridge.ps1 -InstallAutostart
+```
+
+装好以后，每次登录 Windows 都会在后台悄悄运行一个看守程序，不弹窗口：
+
+- Antigravity 桌面版（`Antigravity.exe`）或命令行 `agy` 开着时，自动启动 orbit-bridge，手机就能连上。
+- 都关掉 15 秒后，自动停掉 orbit-bridge。
+- orbit-bridge 意外退出会自动重启。
+
+不需要管理员权限。能注册计划任务就用计划任务，不行就放进「启动」文件夹。
+
+| 命令 | 作用 |
+| --- | --- |
+| `-InstallAutostart -Always` | 不看 Antigravity，登录后一直运行 |
+| `-InstallAutostart -WatchProcess 程序名` | 改成跟着别的程序，比如 `-WatchProcess Antigravity,agy` |
+| `-Status` | 看后台状态和最近的记录 |
+| `-Pair` | 再显示一次配对二维码（加 `--rotate-key` 换新密钥） |
+| `-Stop` | 停掉后台，下次登录还会自动启动 |
+| `-UninstallAutostart` | 取消开机自启 |
+
+记录在 `%USERPROFILE%\.orbit-bridge\watcher.log`，桥接程序自己的输出在同目录的 `bridge.out.log` 和 `bridge.err.log`。改了项目目录或其他参数后，再运行一次 `-InstallAutostart` 就会更新。
 
 ## 审批模式和模型
 

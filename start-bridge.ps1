@@ -6,6 +6,12 @@
     powershell -ExecutionPolicy Bypass -File start-bridge.ps1 -Reset      # 重新选项目目录
     powershell -ExecutionPolicy Bypass -File start-bridge.ps1 -Check      # 只安装和检查，不启动
 
+  跟着 Antigravity 自动启动（登录 Windows 后在后台看着，Antigravity 开着才运行，关掉就停）：
+    powershell -ExecutionPolicy Bypass -File start-bridge.ps1 -InstallAutostart
+    powershell -ExecutionPolicy Bypass -File start-bridge.ps1 -InstallAutostart -Always   # 登录后一直运行
+    powershell -ExecutionPolicy Bypass -File start-bridge.ps1 -Status | -Pair | -Stop | -UninstallAutostart
+  -WatchProcess 可以改成看别的程序，比如 -WatchProcess Antigravity,agy
+
   其他参数（--port、--rotate-key、--public-url 等）原样交给 orbit-bridge。
   也可以直接双击 start-bridge.cmd。
 
@@ -18,7 +24,14 @@
 param(
   [switch]$Check,
   [switch]$Reset,
-  [string[]]$Workspace
+  [string[]]$Workspace,
+  [switch]$InstallAutostart,
+  [switch]$Always,
+  [string[]]$WatchProcess,
+  [switch]$UninstallAutostart,
+  [switch]$Status,
+  [switch]$Stop,
+  [switch]$Pair
 )
 $Rest = @($args)   # 其余参数原样交给 orbit-bridge
 
@@ -46,6 +59,102 @@ Write-Host 'Orbit 电脑端一键安装 + 启动（Windows）'
 Write-Host '--------------------------------------'
 
 New-Item -ItemType Directory -Force -Path $ConfDir | Out-Null
+
+# ------------------------------------------------------------ 后台跟随启动（管理命令）
+$AutoJson    = Join-Path $ConfDir 'autostart.json'
+$WatchScript = Join-Path $ConfDir 'orbit-watch.ps1'
+$WatchVbs    = Join-Path $ConfDir 'orbit-watch.vbs'
+$StopFlag    = Join-Path $ConfDir 'watcher.stop'
+$StartupVbs  = Join-Path ([Environment]::GetFolderPath('Startup')) 'Orbit Bridge.vbs'
+$TaskName    = 'OrbitBridge'
+
+function Get-PidProc($file, [string[]]$names) {
+  if (-not (Test-Path $file)) { return $null }
+  $id = 0
+  $txt = [string](Get-Content $file -ErrorAction SilentlyContinue | Select-Object -First 1)
+  if (-not [int]::TryParse($txt.Trim(), [ref]$id)) { return $null }
+  $p = Get-Process -Id $id -ErrorAction SilentlyContinue
+  if ($p -and ($names -contains $p.ProcessName.ToLower())) { return $p }
+  return $null
+}
+function Get-Watcher { Get-PidProc (Join-Path $ConfDir 'watcher.pid') @('powershell', 'pwsh') }
+function Get-BgBridge { Get-PidProc (Join-Path $ConfDir 'bridge.pid') @('node') }
+function Get-AutostartKind {
+  $t = $null
+  try { $t = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue } catch {}
+  if ($t) { return '计划任务（登录时启动）' }
+  if (Test-Path $StartupVbs) { return '启动文件夹（登录时启动）' }
+  return $null
+}
+
+function Stop-Watcher {
+  $w = Get-Watcher
+  if (-not $w) {
+    $b = Get-BgBridge
+    if ($b) { & taskkill.exe /PID $b.Id /T /F *> $null }
+    return $false
+  }
+  Set-Content -Path $StopFlag -Value 'stop' -Encoding ASCII
+  for ($i = 0; $i -lt 30 -and -not $w.HasExited; $i++) { Start-Sleep -Milliseconds 500; $w.Refresh() }
+  if (-not $w.HasExited) {
+    $b = Get-BgBridge
+    if ($b) { & taskkill.exe /PID $b.Id /T /F *> $null }
+    & taskkill.exe /PID $w.Id /T /F *> $null
+  }
+  Remove-Item -Force $StopFlag, (Join-Path $ConfDir 'watcher.pid'), (Join-Path $ConfDir 'bridge.pid') -ErrorAction SilentlyContinue
+  return $true
+}
+
+function Start-Watcher {
+  Start-Process -FilePath 'wscript.exe' -ArgumentList "`"$WatchVbs`"" | Out-Null
+  for ($i = 0; $i -lt 20 -and -not (Get-Watcher); $i++) { Start-Sleep -Milliseconds 500 }
+  return [bool](Get-Watcher)
+}
+
+if ($Status) {
+  $kind = Get-AutostartKind
+  $cfg = if (Test-Path $AutoJson) { Get-Content -Raw -Encoding UTF8 $AutoJson | ConvertFrom-Json } else { $null }
+  if ($kind -and $cfg) {
+    $m = if ($cfg.mode -eq 'always') { '常驻（登录后一直运行）' } else { "跟随 $(@($cfg.watch) -join ' / ')" }
+    Ok "开机自启：$kind，模式：$m"
+  } else {
+    Warn '没有设置开机自启。用 -InstallAutostart 设置。'
+  }
+  $w = Get-Watcher
+  if ($w) { Ok "看守程序在运行（进程 $($w.Id)）" } else { Warn '看守程序没在运行' }
+  $b = Get-BgBridge
+  if ($b) { Ok "orbit-bridge 在运行（进程 $($b.Id)）" } else { Info 'orbit-bridge 现在没在运行' }
+  $log = Join-Path $ConfDir 'watcher.log'
+  if (Test-Path $log) {
+    Write-Host ''
+    Write-Host '  最近的记录：'
+    Get-Content -Tail 8 -Encoding UTF8 $log | ForEach-Object { Write-Host "    $_" }
+  }
+  exit 0
+}
+
+if ($Stop) {
+  if (Stop-Watcher) { Ok '后台的 orbit-bridge 和看守程序都停了。下次登录还会自动启动，不想要的话用 -UninstallAutostart。' }
+  else { Info '后台没有在运行的看守程序。' }
+  exit 0
+}
+
+if ($UninstallAutostart) {
+  [void](Stop-Watcher)
+  try { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue } catch {}
+  Remove-Item -Force $StartupVbs, $AutoJson, $WatchVbs, $WatchScript -ErrorAction SilentlyContinue
+  Ok "开机自启已取消。配对密钥和记住的工作区还在 $ConfDir 里。"
+  exit 0
+}
+
+if (-not $InstallAutostart -and -not $Pair -and -not $Check -and ((Get-Watcher) -or (Get-BgBridge))) {
+  Warn '后台已经有 Orbit 看守程序在运行，再开一个会抢同一个端口。'
+  Write-Host '     看配对二维码：start-bridge.ps1 -Pair'
+  Write-Host '     看运行状态：  start-bridge.ps1 -Status'
+  Write-Host '     停掉后台：    start-bridge.ps1 -Stop'
+  exit 1
+}
+
 
 # ------------------------------------------------------------ Node.js
 function Test-NodeOk {
@@ -203,11 +312,101 @@ if (-not ($Rest -contains '--advertise') -and (Get-Command tailscale -ErrorActio
 }
 
 # ------------------------------------------------------------ 启动
+$bridgeJs = Join-Path $BridgeDir 'src\bridge.js'
+$passArgs = @($Rest | Where-Object { $_ -ne '--rotate-key' })
+$rotate = $Rest -contains '--rotate-key'
+
+if ($Pair) {
+  Set-Location $BridgeDir
+  $pairArgs = @($bridgeJs, '--agent-cmd', $AgentCmd, '--config-dir', $ConfDir) + $advArgs + $wsArgs + $passArgs + @('--print-pair')
+  if ($rotate) { $pairArgs += '--rotate-key' }
+  & node @pairArgs
+  $code = $LASTEXITCODE
+  if ($rotate) {
+    $b = Get-BgBridge
+    if ($b) { & taskkill.exe /PID $b.Id /T /F *> $null; Info '后台的 orbit-bridge 会用新密钥自动重启，手机要重新扫码。' }
+  }
+  exit $code
+}
+
+if ($InstallAutostart) {
+  $src = Join-Path $ScriptDir 'scripts\orbit-watch.ps1'
+  if (-not (Test-Path $src)) { Die "找不到 $src，请把整个文件夹一起下载。" }
+  [void](Stop-Watcher)
+  if ($rotate) {
+    Set-Location $BridgeDir
+    & node $bridgeJs --config-dir $ConfDir --rotate-key --print-pair --no-qr *> $null
+  }
+
+  $watchNames = if ($WatchProcess) { @($WatchProcess | ForEach-Object { if ($_ -match '\.exe$') { $_ } else { "$_.exe" } }) } else { @('Antigravity.exe', 'agy.exe') }
+  $envMap = [ordered]@{
+    ORBIT_AGENT_CMD  = $AgentCmd
+    ORBIT_CONFIG_DIR = $ConfDir
+    ORBIT_WORKSPACES = ($ws -join ';')
+  }
+  if ($advArgs) { $envMap['ORBIT_ADVERTISE_HOST'] = $advArgs[1] }
+  $grace = 15
+  if ($env:ORBIT_WATCH_GRACE) { $grace = [int]$env:ORBIT_WATCH_GRACE }
+  $conf = [ordered]@{
+    node         = (Get-Command node).Source
+    bridgeDir    = $BridgeDir
+    bridgeJs     = $bridgeJs
+    args         = @($passArgs) + @('--no-qr')
+    env          = $envMap
+    mode         = $(if ($Always) { 'always' } else { 'follow' })
+    watch        = $watchNames
+    graceSeconds = $grace
+  }
+  $conf | ConvertTo-Json -Depth 5 | Set-Content -Path $AutoJson -Encoding UTF8
+  Copy-Item -Force $src $WatchScript
+
+  $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+  $cmdLine = "`"$psExe`" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$WatchScript`""
+  $vbs = "Set sh = CreateObject(`"WScript.Shell`")`r`nsh.Run `"" + ($cmdLine -replace '"', '""') + "`", 0, False`r`n"
+  Set-Content -Path $WatchVbs -Value $vbs -Encoding Unicode
+
+  $kind = $null
+  try {
+    $user = if ($env:USERDOMAIN) { "$env:USERDOMAIN\$env:USERNAME" } else { $env:USERNAME }
+    $action    = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument "`"$WatchVbs`""
+    $trigger   = New-ScheduledTaskTrigger -AtLogOn -User $user
+    $settings  = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
+    $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+    Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal `
+      -Description 'Orbit：登录后在后台看着 Antigravity，开着时运行 orbit-bridge' -Force -ErrorAction Stop | Out-Null
+    Remove-Item -Force $StartupVbs -ErrorAction SilentlyContinue
+    $kind = '计划任务'
+  } catch {
+    Copy-Item -Force $WatchVbs $StartupVbs
+    $kind = '启动文件夹'
+  }
+  Ok "已设置开机自启（$kind）"
+
+  if (-not (Start-Watcher)) { Die '看守程序没能启动，运行 start-bridge.ps1 -Status 看看记录。' }
+  if ($Always) {
+    Ok '常驻模式：登录后 orbit-bridge 一直在后台运行。'
+  } else {
+    Ok "跟随模式：$($watchNames -join ' / ') 开着时 orbit-bridge 才运行，全部关掉 $grace 秒后自动停。"
+  }
+  Write-Host ''
+  Write-Host '手机还没配对的话，用 Orbit App 扫下面的二维码：'
+  Set-Location $BridgeDir
+  & node $bridgeJs --agent-cmd $AgentCmd --config-dir $ConfDir @advArgs @wsArgs @passArgs --print-pair
+  Write-Host ''
+  Write-Host '之后常用的命令：'
+  Write-Host '  start-bridge.ps1 -Status               看后台状态和最近记录'
+  Write-Host '  start-bridge.ps1 -Pair                 再显示一次配对二维码'
+  Write-Host '  start-bridge.ps1 -Stop                 停掉后台（下次登录还会自动启动）'
+  Write-Host '  start-bridge.ps1 -UninstallAutostart   取消开机自启'
+  exit 0
+}
+
 Write-Host ''
 Write-Host '正在启动 orbit-bridge，用 Orbit App 扫下面的二维码配对。按 Ctrl+C 停止。'
 Write-Host '第一次运行时 Windows 防火墙可能会弹窗，允许“专用网络”即可让手机连进来。'
+Write-Host '想让它跟着 Antigravity 自动启动：start-bridge.ps1 -InstallAutostart'
 Set-Location $BridgeDir
-$allArgs = @('src\bridge.js', '--agent-cmd', $AgentCmd) + $advArgs + $wsArgs
+$allArgs = @($bridgeJs, '--agent-cmd', $AgentCmd, '--config-dir', $ConfDir) + $advArgs + $wsArgs
 if ($Rest) { $allArgs += $Rest }
 & node @allArgs
 exit $LASTEXITCODE

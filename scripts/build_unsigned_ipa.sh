@@ -8,7 +8,7 @@ CONFIG="${CONFIG:-Release}"
 OUT="dist"
 # 版本号：CI 里用 GitHub 的运行编号自动递增，本地默认用时间戳，保证每次都不一样
 BUILD_NUMBER="${BUILD_NUMBER:-$(date +%Y%m%d%H%M)}"
-BASE_VERSION="${BASE_VERSION:-0.5}"
+BASE_VERSION="${BASE_VERSION:-0.6}"
 VERSION="${VERSION:-$BASE_VERSION.$BUILD_NUMBER}"
 IPA_NAME="Orbit-${VERSION}-unsigned.ipa"
 DERIVED="build/DerivedData"

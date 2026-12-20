@@ -59,6 +59,44 @@ jobs:
           pwsh -NoProfile -File .\start-bridge.ps1 -Check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path "$env:ORBIT_CONFIG_DIR\node\node.exe")) { throw 'Node 没装上' }
+      - name: 跟随启动：被看着的程序开着才运行，关掉就停（Windows PowerShell 5.1）
+        shell: powershell
+        timeout-minutes: 10
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:ORBIT_AGENT_CMD = "node `"$PWD\bridge\test\mock-agent.js`""
+          $env:ORBIT_CONFIG_DIR = "$env:RUNNER_TEMP\orbit-auto"
+          $env:ORBIT_PORT = '18765'
+          $env:ORBIT_WATCH_GRACE = '5'
+          function Up { try { $c = New-Object Net.Sockets.TcpClient; $c.Connect('127.0.0.1', 18765); $c.Close(); $true } catch { $false } }
+          function WaitFor([scriptblock]$cond, [int]$sec, [string]$what) {
+            for ($i = 0; $i -lt $sec; $i++) { if (& $cond) { Write-Host "OK: $what"; return }; Start-Sleep 1 }
+            Get-Content "$env:ORBIT_CONFIG_DIR\watcher.log" -ErrorAction SilentlyContinue
+            Get-Content "$env:ORBIT_CONFIG_DIR\bridge.err.log" -ErrorAction SilentlyContinue
+            throw "超时：$what"
+          }
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\start-bridge.ps1 -InstallAutostart -WatchProcess ping -Workspace $PWD
+          if ($LASTEXITCODE -ne 0) { throw '安装开机自启失败' }
+          $t = Get-Content -Raw "$env:ORBIT_CONFIG_DIR\autostart.json" | ConvertFrom-Json
+          if ($t.mode -ne 'follow') { throw '模式不对' }
+          Start-Sleep 12
+          if (Up) { throw 'ping 没开时不该启动 orbit-bridge' }
+          $p = Start-Process ping.exe -ArgumentList '-n', '120', '127.0.0.1' -PassThru -WindowStyle Hidden
+          WaitFor { Up } 40 'ping 开着时 orbit-bridge 启动了'
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\start-bridge.ps1 -Status
+          Stop-Process -Id $p.Id -Force
+          WaitFor { -not (Up) } 40 'ping 关掉后 orbit-bridge 停了'
+          $p = Start-Process ping.exe -ArgumentList '-n', '120', '127.0.0.1' -PassThru -WindowStyle Hidden
+          WaitFor { Up } 40 '再开 ping 又启动了'
+          $b = [int](Get-Content "$env:ORBIT_CONFIG_DIR\bridge.pid")
+          Stop-Process -Id $b -Force
+          WaitFor { (Up) -and ([int](Get-Content "$env:ORBIT_CONFIG_DIR\bridge.pid" -ErrorAction SilentlyContinue) -ne $b) } 60 'orbit-bridge 被杀掉后自动重启'
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\start-bridge.ps1 -Stop
+          WaitFor { -not (Up) } 20 '-Stop 停掉了后台'
+          Stop-Process -Id $p.Id -Force
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\start-bridge.ps1 -UninstallAutostart
+          if (Get-ScheduledTask -TaskName OrbitBridge -ErrorAction SilentlyContinue) { throw '计划任务没删掉' }
+          Get-Content "$env:ORBIT_CONFIG_DIR\watcher.log"
 
   installer-test:
     name: 一键脚本在干净的 Ubuntu 上安装
@@ -97,7 +135,7 @@ jobs:
         id: build
         env:
           BUILD_NUMBER: ${{ github.run_number }}
-          BASE_VERSION: '0.5'
+          BASE_VERSION: '0.6'
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then export VERSION="${GITHUB_REF#refs/tags/v}"; fi
           ./scripts/build_unsigned_ipa.sh
