@@ -32,6 +32,15 @@ struct SessionView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if client.state != .connected {
+                Label("没连上电脑，显示的是手机上缓存的记录", systemImage: "icloud.slash")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .glassCard(Capsule())
+                    .padding(.top, 4)
+            }
             if !config.isEmpty {
                 SessionControlBar(
                     config: config,

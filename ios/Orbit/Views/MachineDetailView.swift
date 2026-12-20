@@ -27,6 +27,8 @@ struct MachineDetailView: View {
                     newSessionSection
                     sessionsSection
                     toolsSection
+                } else if !client.sessions.isEmpty {
+                    sessionsSection
                 }
             }
             .listRowBackground(GlassRowBackground())
@@ -302,7 +304,8 @@ struct MachineDetailView: View {
     }
 
     private func openSession(_ s: SessionSummary) {
-        if s.stale {
+        // 没连上时直接看手机上的缓存；电脑重启前的旧会话，发消息时电脑会自动恢复
+        if s.stale && client.state == .connected && client.transcripts[s.sessionId] == nil {
             run {
                 try await client.loadSession(s)
                 openedSession = s

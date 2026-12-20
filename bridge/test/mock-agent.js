@@ -19,8 +19,11 @@ rl.on('line', async (line) => {
   switch (m.method) {
     case 'initialize':
       return reply({ protocolVersion: 1, agentInfo: { name: 'mock-agent', title: 'Mock Agent', version: '0.0.1' },
-        agentCapabilities: { loadSession: false, promptCapabilities: { image: true } }, authMethods: [{ id: 'google', name: 'Google 账号' }] });
+        agentCapabilities: { loadSession: true, promptCapabilities: { image: true } }, authMethods: [{ id: 'google', name: 'Google 账号' }] });
     case 'authenticate': return reply({});
+    case 'session/load':
+      update(m.params.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '（重放的旧记录）' } });
+      return reply({});
     case 'session/new': return reply({
       sessionId: 'sess_' + Math.random().toString(36).slice(2, 8),
       modes: { currentModeId: 'default', availableModes: [

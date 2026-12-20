@@ -77,6 +77,7 @@ struct SettingsView: View {
 // MARK: - 通用
 
 struct GeneralSettingsView: View {
+    @State private var confirmClear = false
     @AppStorage(Prefs.notify) private var notify = true
     @AppStorage(Prefs.keepAwake) private var keepAwake = false
     @AppStorage(Prefs.haptics) private var haptics = true
@@ -94,6 +95,11 @@ struct GeneralSettingsView: View {
                     Toggle("看会话时屏幕不自动锁", isOn: $keepAwake)
                     Toggle("切换模式时轻微震动", isOn: $haptics)
                 }
+                Section {
+                    Button("清除手机上的会话缓存", role: .destructive) { confirmClear = true }
+                } footer: {
+                    Text("会话记录会缓存在这台 iPhone 上，断线或电脑重启后也能看。清除后，连上电脑时会重新从电脑读取。")
+                }
                 Section("反馈地址") {
                     TextField("https://…", text: $feedbackURL)
                         .keyboardType(.URL)
@@ -105,6 +111,11 @@ struct GeneralSettingsView: View {
         }
         .orbitScreen()
         .navigationTitle("通用")
+        .confirmationDialog("清除所有会话缓存？", isPresented: $confirmClear, titleVisibility: .visible) {
+            Button("清除", role: .destructive) { BridgeClient.deleteAllCaches() }
+        } message: {
+            Text("电脑上的记录不受影响。下次打开 App 时生效。")
+        }
     }
 }
 

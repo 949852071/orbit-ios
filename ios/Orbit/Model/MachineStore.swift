@@ -55,6 +55,7 @@ final class MachineStore: ObservableObject {
         clients[m.id]?.disconnect()
         clients[m.id] = nil
         Keychain.delete(account: m.id.uuidString)
+        BridgeClient.deleteCache(for: m.id)
         machines.removeAll { $0.id == m.id }
         persist()
     }
@@ -69,6 +70,10 @@ final class MachineStore: ObservableObject {
         let c = BridgeClient(machine: m, keyData: key)
         clients[m.id] = c
         return c
+    }
+
+    func saveAllCaches() {
+        for c in clients.values { c.saveCacheNow() }
     }
 
     func reconnectAll() {

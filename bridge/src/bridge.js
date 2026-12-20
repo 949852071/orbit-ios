@@ -20,7 +20,7 @@ const { seal, Opener, b64url } = require('./crypto');
 
 const VERSION = require('../package.json').version;
 // 手机和电脑之间消息格式的版本。改了不兼容的地方就加 1，App 发现不一致会提示更新。
-const PROTOCOL = 3;
+const PROTOCOL = 3; // v0.4 只加了会话记录存盘，格式没变
 
 // ---------------------------------------------------------------- 参数
 function parseArgs(argv) {
@@ -304,6 +304,8 @@ class Bridge {
     this.runs = new Map(); // runId -> child process（手机发起的终端命令）
     this.login = null;     // 正在进行的 agy login --no-browser
     this.metaFile = path.join(opts.configDir, 'sessions.json');
+    this.historyDir = path.join(opts.configDir, 'history');
+    try { fs.mkdirSync(this.historyDir, { recursive: true, mode: 0o700 }); } catch (_) { /* 只读就算了 */ }
     this.meta = {};
     try { this.meta = JSON.parse(fs.readFileSync(this.metaFile, 'utf8')) || {}; } catch (_) { this.meta = {}; }
     for (const [sid, m] of Object.entries(this.meta)) {
@@ -345,6 +347,8 @@ class Bridge {
     if (method === 'session/update' && params.sessionId) {
       const s = this.ensureSession(params.sessionId);
       const update = params.update || {};
+      // 桥接重启后自动恢复会话时，代理会把旧记录重放一遍；硬盘上已经有了，就不再重复记录和推送
+      if (s.replaying) return;
       if (update.sessionUpdate === 'session_info_update' && typeof update.title === 'string') {
         s.title = update.title;
       }
@@ -416,9 +420,62 @@ class Bridge {
 
   record(s, event) {
     event.at = Date.now();
+    this.loadHistoryFromDisk(s);
     s.history.push(event);
     if (s.history.length > 3000) s.history.splice(0, s.history.length - 3000);
     s.updatedAt = event.at;
+    s.historyLines = (s.historyLines || 0) + 1;
+    const file = this.historyFile(s.sessionId);
+    if (s.historyLines > 6000) {
+      // 文件太长时只留最近 3000 条
+      s.historyLines = s.history.length;
+      fs.writeFile(file, s.history.map((e) => JSON.stringify(e)).join('\n') + '\n', { mode: 0o600 }, () => {});
+    } else {
+      fs.appendFile(file, JSON.stringify(event) + '\n', { mode: 0o600 }, () => {});
+    }
+  }
+
+  historyFile(sessionId) {
+    return path.join(this.historyDir, String(sessionId).replace(/[^A-Za-z0-9._-]/g, '_') + '.jsonl');
+  }
+
+  /** 桥接重启后第一次用到某个会话时，从硬盘读回它的记录。 */
+  loadHistoryFromDisk(s) {
+    if (s.diskLoaded) return;
+    s.diskLoaded = true;
+    if (s.history.length) return;
+    let text = '';
+    try { text = fs.readFileSync(this.historyFile(s.sessionId), 'utf8'); } catch (_) { return; }
+    const lines = text.split('\n').filter(Boolean);
+    s.historyLines = lines.length;
+    const events = [];
+    for (const l of lines.slice(-3000)) { try { events.push(JSON.parse(l)); } catch (_) { /* 坏行跳过 */ } }
+    s.history = events;
+  }
+
+  clearHistory(s) {
+    s.history = [];
+    s.diskLoaded = true;
+    s.historyLines = 0;
+    try { fs.writeFileSync(this.historyFile(s.sessionId), '', { mode: 0o600 }); } catch (_) { /* 忽略 */ }
+  }
+
+  /** 桥接重启前的会话，发消息前先让代理恢复它。 */
+  async resumeIfStale(s) {
+    if (!s.stale) return;
+    const caps = (this.agent.init && this.agent.init.agentCapabilities) || {};
+    if (!caps.loadSession) {
+      throw new Error('电脑重启后代理没法恢复这个旧会话，记录还能看，要继续请新建一个会话');
+    }
+    this.loadHistoryFromDisk(s);
+    s.replaying = s.history.length > 0;
+    try {
+      const res = await this.agent.request('session/load', { sessionId: s.sessionId, cwd: s.workspace || this.opts.workspaces[0], mcpServers: [] });
+      this.applyNewSessionResult(s, res);
+      s.stale = false;
+    } finally {
+      s.replaying = false;
+    }
   }
 
   applyModeId(s, modeId) {
@@ -647,7 +704,7 @@ class Bridge {
         await this.agent.ensureStarted();
         const cwd = this.resolveWorkspace(msg.workspace);
         const s = this.ensureSession(String(msg.sessionId), cwd);
-        s.history = [];
+        this.clearHistory(s);
         const res = await this.agent.request('session/load', { sessionId: s.sessionId, cwd, mcpServers: [] });
         s.stale = false;
         this.applyNewSessionResult(s, res);
@@ -657,6 +714,7 @@ class Bridge {
       case 'history': {
         const s = this.sessions.get(String(msg.sessionId));
         if (!s) throw new Error('找不到这个会话');
+        this.loadHistoryFromDisk(s);
         reply(Object.assign({ type: 'history', sessionId: s.sessionId, events: s.history, busy: s.busy }, this.sessionConfig(s)));
         return;
       }
@@ -665,6 +723,7 @@ class Bridge {
         const s = this.sessions.get(String(msg.sessionId));
         if (!s) throw new Error('找不到这个会话');
         if (s.busy) throw new Error('代理还在处理上一条，先等它结束或取消');
+        await this.resumeIfStale(s);
         const blocks = [];
         if (msg.text) blocks.push({ type: 'text', text: String(msg.text) });
         for (const img of msg.images || []) {

@@ -16,6 +16,7 @@ struct OrbitApp: App {
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { store.reconnectAll() }
+            if phase == .background { store.saveAllCaches() }
         }
     }
 }
