@@ -305,7 +305,10 @@ class Bridge {
     this.login = null;     // 正在进行的 agy login --no-browser
     this.metaFile = path.join(opts.configDir, 'sessions.json');
     this.historyDir = path.join(opts.configDir, 'history');
-    try { fs.mkdirSync(this.historyDir, { recursive: true, mode: 0o700 }); } catch (_) { /* 只读就算了 */ }
+    this.imageDir = path.join(opts.configDir, 'images');
+    for (const d of [this.historyDir, this.imageDir]) {
+      try { fs.mkdirSync(d, { recursive: true, mode: 0o700 }); } catch (_) { /* 只读就算了 */ }
+    }
     this.meta = {};
     try { this.meta = JSON.parse(fs.readFileSync(this.metaFile, 'utf8')) || {}; } catch (_) { this.meta = {}; }
     for (const [sid, m] of Object.entries(this.meta)) {
@@ -349,6 +352,9 @@ class Bridge {
       const update = params.update || {};
       // 桥接重启后自动恢复会话时，代理会把旧记录重放一遍；硬盘上已经有了，就不再重复记录和推送
       if (s.replaying) return;
+      if (update.content && update.content.type === 'image' && update.content.data) {
+        update.content = this.storeImageBlock(update.content);
+      }
       if (update.sessionUpdate === 'session_info_update' && typeof update.title === 'string') {
         s.title = update.title;
       }
@@ -434,6 +440,24 @@ class Bridge {
     } else {
       try { fs.appendFileSync(file, JSON.stringify(event) + '\n', { mode: 0o600 }); } catch (_) { /* 忽略 */ }
     }
+  }
+
+  /** 把图片存到 ~/.orbit-bridge/images，记录里只留编号，避免记录文件和推送变得很大。 */
+  storeImage(base64, mimeType) {
+    const buf = Buffer.from(String(base64 || ''), 'base64');
+    if (!buf.length) return null;
+    const id = crypto.createHash('sha256').update(buf).digest('hex');
+    const file = path.join(this.imageDir, id);
+    if (!fs.existsSync(file)) {
+      try { fs.writeFileSync(file, buf, { mode: 0o600 }); } catch (_) { return null; }
+    }
+    return { id, mimeType: mimeType || 'image/jpeg', size: buf.length };
+  }
+
+  storeImageBlock(block) {
+    const saved = this.storeImage(block.data, block.mimeType);
+    if (!saved) return { type: 'text', text: '[图片]' };
+    return { type: 'image', mimeType: saved.mimeType, imageId: saved.id };
   }
 
   historyFile(sessionId) {
@@ -653,6 +677,14 @@ class Bridge {
       case 'ping':
         reply({ type: 'pong' });
         return;
+      case 'getImage': {
+        const id = String(msg.imageId || '');
+        if (!/^[0-9a-f]{64}$/.test(id)) throw new Error('图片编号不对');
+        let data;
+        try { data = fs.readFileSync(path.join(this.imageDir, id)); } catch (_) { throw new Error('电脑上找不到这张图片'); }
+        reply({ type: 'image', imageId: id, data: data.toString('base64') });
+        return;
+      }
       case 'agentLog':
         reply({ type: 'agentLog', lines: this.agentLog.slice(-100) });
         return;
@@ -732,9 +764,15 @@ class Bridge {
         }
         if (blocks.length === 0) throw new Error('提示是空的');
         s.busy = true;
-        const userEvt = { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: String(msg.text || '[图片]') } };
-        this.record(s, { kind: 'update', update: userEvt, local: true });
-        this.broadcast({ type: 'update', sessionId: s.sessionId, update: userEvt, local: true });
+        const userEvts = [];
+        if (msg.text) userEvts.push({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: String(msg.text) } });
+        for (const img of msg.images || []) {
+          userEvts.push({ sessionUpdate: 'user_message_chunk', content: this.storeImageBlock(img) });
+        }
+        for (const userEvt of userEvts) {
+          this.record(s, { kind: 'update', update: userEvt, local: true });
+          this.broadcast({ type: 'update', sessionId: s.sessionId, update: userEvt, local: true });
+        }
         this.broadcast({ type: 'turnStarted', sessionId: s.sessionId });
         reply({ type: 'promptAccepted', sessionId: s.sessionId });
         this.agent.request('session/prompt', { sessionId: s.sessionId, prompt: blocks })

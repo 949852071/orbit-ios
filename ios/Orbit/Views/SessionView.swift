@@ -53,7 +53,7 @@ struct SessionView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
                         ForEach(items) { item in
-                            ChatRow(item: item, showThoughts: showThoughts, font: Prefs.chatFont(chatFont), textStyle: Prefs.chatTextStyle(chatFont)) { request, optionId in
+                            ChatRow(item: item, showThoughts: showThoughts, font: Prefs.chatFont(chatFont), textStyle: Prefs.chatTextStyle(chatFont), client: client) { request, optionId in
                                 do { try client.answer(request, optionId: optionId) }
                                 catch { client.lastError = error.localizedDescription }
                             }
@@ -264,6 +264,7 @@ private struct ChatRow: View {
     let showThoughts: Bool
     let font: Font
     let textStyle: UIFont.TextStyle
+    let client: BridgeClient
     var onPermission: (PermissionRequest, String?) -> Void
 
     var body: some View {
@@ -318,6 +319,12 @@ private struct ChatRow: View {
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .glassCard(RoundedRectangle(cornerRadius: 16, style: .continuous), tint: resolved ? nil : .orange)
+        case .image(let id, let fromUser):
+            HStack {
+                if fromUser { Spacer(minLength: 60) }
+                ChatImageView(imageId: id, client: client)
+                if !fromUser { Spacer(minLength: 60) }
+            }
         case .notice(let text):
             Text(text)
                 .font(.caption)

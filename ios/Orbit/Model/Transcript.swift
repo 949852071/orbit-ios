@@ -60,6 +60,8 @@ struct ChatItem: Identifiable, Hashable {
         case tool(ToolInfo)
         case plan([PlanEntry])
         case permission(PermissionRequest, chosen: String?, resolved: Bool)
+        /// 图片，id 是 ImageStore 里的编号
+        case image(String, fromUser: Bool)
         case notice(String)
     }
     let id: String
@@ -77,6 +79,10 @@ struct Transcript {
         let type = u["sessionUpdate"]?.string ?? ""
         let messageId = u["messageId"]?.string
         switch type {
+        case "user_message_chunk" where Self.isImage(u["content"]):
+            if let id = Self.imageId(u["content"]) { items.append(ChatItem(id: "img-\(UUID().uuidString)", kind: .image(id, fromUser: true))) }
+        case "agent_message_chunk" where Self.isImage(u["content"]):
+            if let id = Self.imageId(u["content"]) { items.append(ChatItem(id: "img-\(UUID().uuidString)", kind: .image(id, fromUser: false))) }
         case "user_message_chunk":
             appendText(Self.text(of: u["content"]), messageId: messageId) { .user($0) } match: {
                 if case .user(let t) = $0 { return t }; return nil
@@ -183,6 +189,17 @@ struct Transcript {
 
     private func toolIndex(_ id: String) -> Int? {
         items.lastIndex { $0.id == "tool-\(id)" }
+    }
+
+    static func isImage(_ block: JSONValue?) -> Bool {
+        block?["type"]?.string == "image"
+    }
+
+    /// 电脑发来的是编号；老版本或代理直接给的是 base64 数据，就先存到手机上再用编号。
+    static func imageId(_ block: JSONValue?) -> String? {
+        if let id = block?["imageId"]?.string { return id }
+        if let b64 = block?["data"]?.string, let data = Data(base64Encoded: b64) { return ImageStore.shared.save(data) }
+        return nil
     }
 
     static func text(of block: JSONValue?) -> String {

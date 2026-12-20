@@ -128,6 +128,22 @@ function waitFor(pred, ms = 8000) {
     const meta = JSON.parse(fs.readFileSync(path.join(cfg, 'sessions.json'), 'utf8'));
     assert.strictEqual(meta[sid].title, '改个名');
 
+    // 图片：发出去后记录里只留编号，能按编号取回
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+    send({ type: 'prompt', sessionId: sid, text: '看图', images: [{ mimeType: 'image/png', data: png.toString('base64') }], rid: 50 });
+    const imgUpd = await next((m) => m.type === 'update' && m.update.content && m.update.content.type === 'image');
+    const imageId = imgUpd.update.content.imageId;
+    assert.match(imageId, /^[0-9a-f]{64}$/);
+    assert.ok(!imgUpd.update.content.data, '记录里不该带图片数据');
+    const p3 = await next((m) => m.type === 'permissionRequest');
+    send({ type: 'permission', requestId: p3.requestId, optionId: 'allow' });
+    await next((m) => m.type === 'turnEnded');
+    send({ type: 'getImage', imageId, rid: 51 });
+    const got = await next((m) => m.type === 'image' && m.rid === 51);
+    assert.strictEqual(Buffer.from(got.data, 'base64').equals(png), true);
+    send({ type: 'getImage', imageId: '../../etc/passwd', rid: 52 });
+    await next((m) => m.type === 'error' && m.rid === 52);
+
     // 3. 重放同一帧要被拒绝
     const frame = seal(key, { type: 'ping' });
     ws.send(frame);

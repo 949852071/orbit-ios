@@ -46,6 +46,8 @@
 	<string>语音输入时用麦克风听你说话。</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>把你说的话转成文字，填进发给代理的消息里。</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>把对话里的图片存到你的相册。</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>选择截图或照片发给电脑上的代理。</string>
 	<key>UIApplicationSceneManifest</key>

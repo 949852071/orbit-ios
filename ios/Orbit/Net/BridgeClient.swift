@@ -577,7 +577,17 @@ final class BridgeClient: ObservableObject {
         if r["busy"]?.bool == true { busySessions.insert(sessionId) } else { busySessions.remove(sessionId) }
     }
 
+    /// 手机上没有这张图时，从电脑上取回来存好。
+    func fetchImage(_ imageId: String) async throws {
+        let r = try await call(["type": "getImage", "imageId": .string(imageId)], timeout: 60)
+        guard let b64 = r["data"]?.string, let data = Data(base64Encoded: b64) else {
+            throw BridgeError(message: "电脑没有返回图片")
+        }
+        ImageStore.shared.save(data)
+    }
+
     func sendPrompt(_ text: String, images: [Data] = [], to sessionId: String) async throws {
+        for d in images { ImageStore.shared.save(d) }
         var msg: [String: JSONValue] = ["type": "prompt", "sessionId": .string(sessionId), "text": .string(text)]
         if !images.isEmpty {
             msg["images"] = .array(images.map { (d: Data) -> JSONValue in
