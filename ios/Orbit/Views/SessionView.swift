@@ -53,7 +53,7 @@ struct SessionView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
                         ForEach(items) { item in
-                            ChatRow(item: item, showThoughts: showThoughts, font: Prefs.chatFont(chatFont)) { request, optionId in
+                            ChatRow(item: item, showThoughts: showThoughts, font: Prefs.chatFont(chatFont), textStyle: Prefs.chatTextStyle(chatFont)) { request, optionId in
                                 do { try client.answer(request, optionId: optionId) }
                                 catch { client.lastError = error.localizedDescription }
                             }
@@ -263,6 +263,7 @@ private struct ChatRow: View {
     let item: ChatItem
     let showThoughts: Bool
     let font: Font
+    let textStyle: UIFont.TextStyle
     var onPermission: (PermissionRequest, String?) -> Void
 
     var body: some View {
@@ -270,27 +271,24 @@ private struct ChatRow: View {
         case .user(let text):
             HStack {
                 Spacer(minLength: 40)
-                Text(text)
-                    .font(font)
+                SelectableText(text: text, textStyle: textStyle, color: .white)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
-                    .foregroundStyle(.white)
                     .background(
                         LinearGradient(colors: [Theme.userBubble, Color(red: 0.55, green: 0.38, blue: 0.98)],
                                        startPoint: .topLeading, endPoint: .bottomTrailing),
                         in: RoundedRectangle(cornerRadius: 18, style: .continuous)
                     )
                     .shadow(color: Theme.userBubble.opacity(0.35), radius: 8, y: 3)
-                    .textSelection(.enabled)
             }
         case .agent(let text):
-            Text(markdown(text))
-                .font(font)
+            SelectableText(text: text, markdown: true, textStyle: textStyle)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .glassCard(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .textSelection(.enabled)
         case .thought(let text):
             if showThoughts {
                 Text(text)
@@ -354,10 +352,8 @@ private struct ToolRow: View {
             .buttonStyle(.plain)
             if expanded {
                 if !info.detail.isEmpty {
-                    Text(info.detail)
-                        .font(.system(.caption, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
+                    SelectableText(text: info.detail, textStyle: .caption1, color: .secondaryLabel, monospaced: true)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 ForEach(info.diffs, id: \.self) { d in DiffView(diff: d) }
             }

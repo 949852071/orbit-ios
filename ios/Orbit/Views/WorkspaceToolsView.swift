@@ -346,10 +346,9 @@ private struct TerminalPanel: View {
         VStack(spacing: 12) {
             ScrollViewReader { proxy in
                 ScrollView {
-                    Text(outputText)
-                        .font(.system(.caption, design: .monospaced))
+                    SelectableText(text: outputText, textStyle: .caption1, monospaced: true)
+                        .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .textSelection(.enabled)
                         .padding(12)
                         .id("out")
                 }
