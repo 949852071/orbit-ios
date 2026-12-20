@@ -429,9 +429,10 @@ class Bridge {
     if (s.historyLines > 6000) {
       // 文件太长时只留最近 3000 条
       s.historyLines = s.history.length;
-      fs.writeFile(file, s.history.map((e) => JSON.stringify(e)).join('\n') + '\n', { mode: 0o600 }, () => {});
+      // 用同步写，保证顺序；异步 appendFile 在 Windows 上会打乱先后
+      try { fs.writeFileSync(file, s.history.map((e) => JSON.stringify(e)).join('\n') + '\n', { mode: 0o600 }); } catch (_) { /* 忽略 */ }
     } else {
-      fs.appendFile(file, JSON.stringify(event) + '\n', { mode: 0o600 }, () => {});
+      try { fs.appendFileSync(file, JSON.stringify(event) + '\n', { mode: 0o600 }); } catch (_) { /* 忽略 */ }
     }
   }
 
