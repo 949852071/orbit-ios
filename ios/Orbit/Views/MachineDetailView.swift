@@ -310,15 +310,9 @@ struct MachineDetailView: View {
     }
 
     private func openSession(_ s: SessionSummary) {
-        // 没连上时直接看手机上的缓存；电脑重启前的旧会话，发消息时电脑会自动恢复
-        if s.stale && client.state == .connected && client.transcripts[s.sessionId] == nil {
-            run {
-                try await client.loadSession(s)
-                openedSession = s
-            }
-        } else {
-            openedSession = s
-        }
+        // 打开时会话页会从电脑拉完整记录（history）；电脑重启前的旧会话，发消息时电脑会自动恢复。
+        // 这里不调 loadSession：它会让代理重放，覆盖电脑上存的更全的记录。
+        openedSession = s
     }
 
     private func toggle(_ s: SessionSummary, pin: Bool? = nil, archive: Bool? = nil) {

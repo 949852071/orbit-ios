@@ -23,6 +23,10 @@ rl.on('line', async (line) => {
     case 'authenticate': return reply({});
     case 'session/load':
       update(m.params.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '（重放的旧记录）' } });
+      // 测试 load 失败：会话 ID 以 fail_ 开头时，重放一半后报错
+      if (String(m.params.sessionId).startsWith('fail_')) {
+        return send({ jsonrpc: '2.0', id: m.id, error: { code: -32002, message: 'session not found' } });
+      }
       return reply({});
     case 'session/new': return reply({
       sessionId: 'sess_' + Math.random().toString(36).slice(2, 8),

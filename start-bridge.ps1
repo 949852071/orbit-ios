@@ -19,7 +19,8 @@
     - Node.js：系统里没有 18 以上的版本时，从 nodejs.org 下载官方 zip 包，校验 SHA-256 后
                放到 %USERPROFILE%\.orbit-bridge\node，不需要管理员权限，不改系统设置
     - orbit-bridge 的 npm 依赖：只装在 bridge 文件夹里
-  Antigravity CLI 没装时，会告诉你去官方文档复制 Windows 安装命令。
+    - Antigravity CLI：没装时用官方安装命令 irm https://antigravity.google/cli/install.ps1 | iex
+               （装到 %LOCALAPPDATA%\agy\bin\agy.exe）
 #>
 param(
   [switch]$Check,
@@ -46,6 +47,7 @@ $WsFile     = Join-Path $ConfDir 'workspaces.txt'
 $NodeHome   = Join-Path $ConfDir 'node'
 $NodeLine   = if ($env:ORBIT_NODE_LINE) { $env:ORBIT_NODE_LINE } else { 'latest-v22.x' }
 $AgyDocs    = 'https://antigravity.google/docs/getting-started'
+$AgyInstall = 'irm https://antigravity.google/cli/install.ps1 | iex'
 $InvokedFrom = (Get-Location).Path
 
 function Ok($m)   { Write-Host "  [OK] $m" -ForegroundColor Green }
@@ -53,6 +55,25 @@ function Info($m) { Write-Host "  ...  $m" -ForegroundColor Cyan }
 function Warn($m) { Write-Host "  [!]  $m" -ForegroundColor Yellow }
 function Die($m)  { Write-Host "  [X]  $m" -ForegroundColor Red; exit 1 }
 function Interactive { return [Environment]::UserInteractive -and -not [Console]::IsInputRedirected }
+
+# Windows PowerShell 5.1 在 $ErrorActionPreference = 'Stop' 时，原生程序往被重定向的 stderr 写任何东西
+# （比如 agy acp --help 的用法说明、taskkill 找不到进程）都会变成终止错误，脚本直接退出。
+# 调用原生程序都走这里：局部改成 Continue，只看 $LASTEXITCODE。-Capture 时返回 stdout。
+function Invoke-Native {
+  param([Parameter(Mandatory = $true)][string]$Exe, [string[]]$ArgList = @(), [switch]$Capture)
+  $old = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  $global:LASTEXITCODE = 0
+  try {
+    if ($Capture) { return @(& $Exe @ArgList 2>$null) }
+    & $Exe @ArgList *> $null
+  } catch {
+    $global:LASTEXITCODE = 1
+    if ($Capture) { return @() }
+  } finally {
+    $ErrorActionPreference = $old
+  }
+}
 
 Write-Host ''
 Write-Host 'Orbit 电脑端一键安装 + 启动（Windows）'
@@ -91,15 +112,15 @@ function Stop-Watcher {
   $w = Get-Watcher
   if (-not $w) {
     $b = Get-BgBridge
-    if ($b) { & taskkill.exe /PID $b.Id /T /F *> $null }
+    if ($b) { Invoke-Native taskkill.exe @('/PID', $b.Id, '/T', '/F') }
     return $false
   }
   Set-Content -Path $StopFlag -Value 'stop' -Encoding ASCII
   for ($i = 0; $i -lt 30 -and -not $w.HasExited; $i++) { Start-Sleep -Milliseconds 500; $w.Refresh() }
   if (-not $w.HasExited) {
     $b = Get-BgBridge
-    if ($b) { & taskkill.exe /PID $b.Id /T /F *> $null }
-    & taskkill.exe /PID $w.Id /T /F *> $null
+    if ($b) { Invoke-Native taskkill.exe @('/PID', $b.Id, '/T', '/F') }
+    Invoke-Native taskkill.exe @('/PID', $w.Id, '/T', '/F')
   }
   Remove-Item -Force $StopFlag, (Join-Path $ConfDir 'watcher.pid'), (Join-Path $ConfDir 'bridge.pid') -ErrorAction SilentlyContinue
   return $true
@@ -205,28 +226,42 @@ if (-not (Test-NodeOk)) {
 Ok "Node.js $(& node -v)（$((Get-Command node).Source)）"
 
 # ------------------------------------------------------------ Antigravity CLI
+function Find-Agy {
+  $c = Get-Command agy -ErrorAction SilentlyContinue
+  if ($c) { return $c.Source }
+  # 官方安装脚本装到 %LOCALAPPDATA%\agy\bin；后面几个是旧版本或手动安装的位置
+  foreach ($p in @("$env:LOCALAPPDATA\agy\bin\agy.exe", "$env:LOCALAPPDATA\Programs\agy\agy.exe",
+                   "$HOME\.local\bin\agy.exe", "$HOME\.local\bin\agy.cmd")) {
+    if (Test-Path $p) { return $p }
+  }
+  return $null
+}
 $AgentCmd = $env:ORBIT_AGENT_CMD
 $AgyPath = $null
 if ($AgentCmd) {
   Ok "代理命令：$AgentCmd（来自 ORBIT_AGENT_CMD）"
 } else {
-  $agy = Get-Command agy -ErrorAction SilentlyContinue
-  if (-not $agy) {
-    foreach ($p in @("$env:LOCALAPPDATA\Programs\agy\agy.exe", "$HOME\.local\bin\agy.exe", "$HOME\.local\bin\agy.cmd")) {
-      if (Test-Path $p) { $agy = Get-Item $p; break }
-    }
+  $AgyPath = Find-Agy
+  if (-not $AgyPath) {
+    Info "没找到 Antigravity CLI（agy），用官方命令安装：$AgyInstall"
+    $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try { & $psExe -NoProfile -ExecutionPolicy Bypass -Command $AgyInstall } catch { Warn $_.Exception.Message }
+    finally { $ErrorActionPreference = $old }
+    # 刚装完 PATH 还没刷新，Find-Agy 会去官方安装位置找
+    $AgyPath = Find-Agy
   }
-  if (-not $agy) {
-    Warn '没找到 Antigravity CLI（agy）。'
-    Write-Host "     请打开官方文档 $AgyDocs ，在 Antigravity CLI 的 Windows（PowerShell）标签里"
-    Write-Host '     复制官方安装命令运行，装好后重新打开 PowerShell 再运行这个脚本。'
+  if (-not $AgyPath) {
+    Warn '没找到 Antigravity CLI（agy），自动安装也没成功。'
+    Write-Host '     请在 PowerShell 里运行官方安装命令，装好后再运行这个脚本：'
+    Write-Host "       $AgyInstall"
+    Write-Host "     说明见官方文档：$AgyDocs"
     Write-Host '     装在别的位置的话，可以这样指定：$env:ORBIT_AGENT_CMD = ''"C:\完整路径\agy.exe" acp'''
     exit 1
   }
-  $AgyPath = if ($agy.Source) { $agy.Source } else { $agy.FullName }
-  & $AgyPath acp --help *> $null
+  Invoke-Native $AgyPath @('acp', '--help')
   if ($LASTEXITCODE -ne 0) { Die '这个版本的 agy 不支持 acp，请按官方文档升级 Antigravity CLI。' }
-  $ver = (& $AgyPath --version 2>$null | Select-Object -First 1)
+  $ver = (Invoke-Native $AgyPath @('--version') -Capture | Select-Object -First 1)
   Ok "Antigravity CLI：$ver（$AgyPath）"
   $AgentCmd = "`"$AgyPath`" acp"
 }
@@ -244,19 +279,62 @@ Ok 'orbit-bridge 依赖已就绪'
 
 # ------------------------------------------------------------ 登录
 if ($AgyPath) {
-  & $AgyPath login --status *> $null
+  Invoke-Native $AgyPath @('login', '--status')
   if ($LASTEXITCODE -eq 0) {
     Ok 'Antigravity 已登录'
   } elseif (Interactive) {
     Write-Host ''
     Write-Host '  还没登录 Antigravity。浏览器会打开登录页，用你的 Google 账号登录后回到这里。'
     & $AgyPath login
-    & $AgyPath login --status *> $null
+    Invoke-Native $AgyPath @('login', '--status')
     if ($LASTEXITCODE -eq 0) { Ok '登录成功' } else { Warn '还没登录成功，之后也可以在手机 App 里点「登录」，或者运行 agy login' }
   } else {
     Warn 'Antigravity 还没登录。请运行 agy login'
   }
 }
+
+# ------------------------------------------------------------ 防火墙
+# 以前在防火墙弹窗里点过「取消」，就会留下拦截 node.exe 入站连接的规则；Block 优先于 Allow，
+# 手机怎么都连不进来。网络被标成「公用」时，弹窗默认也不放行。这里只检查和提示，不改设置。
+$Port = 8765
+if ($env:ORBIT_PORT) { $Port = [int]$env:ORBIT_PORT }
+for ($i = 0; $i -lt $Rest.Count - 1; $i++) { if ($Rest[$i] -eq '--port' -or $Rest[$i] -eq '-p') { $Port = [int]$Rest[$i + 1] } }
+
+function Test-Firewall {
+  try {
+    $targets = @((Get-Command node).Source)
+    $real = Invoke-Native node @('-p', "require('fs').realpathSync(process.execPath)") -Capture | Select-Object -First 1
+    if ($real) { $targets += ([string]$real).Trim() }
+    $blocks = @(Get-NetFirewallRule -Direction Inbound -Action Block -Enabled True -ErrorAction Stop | Where-Object {
+      $f = $_ | Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue
+      $prog = [Environment]::ExpandEnvironmentVariables([string]$f.Program)
+      [bool]($targets | Where-Object { $_ -ieq $prog })
+    })
+    $public = @(Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object { [string]$_.NetworkCategory -eq 'Public' })
+  } catch { return }   # 没权限读防火墙规则之类，就不提示了
+  if (-not $blocks -and -not $public) { return }
+  Write-Host ''
+  if ($blocks) {
+    Warn "Windows 防火墙里有 $($blocks.Count) 条规则在拦截 $($targets[-1]) 的入站连接，手机会连不上。"
+    Write-Host '     （以前在防火墙弹窗里点过「取消」就会留下这种规则，而且它比放行规则优先。）'
+  }
+  foreach ($p in $public) {
+    Warn "网络「$($p.InterfaceAlias)」被标成了「公用网络」，Windows 默认不让别的设备连进来。"
+  }
+  Write-Host '     修复方法：用「以管理员身份运行」打开 PowerShell，执行下面的命令：'
+  if ($blocks) {
+    $names = ($blocks | ForEach-Object { "'" + $_.Name + "'" }) -join ','
+    Write-Host "       Get-NetFirewallRule -Name $names | Disable-NetFirewallRule"
+  }
+  Write-Host "       New-NetFirewallRule -DisplayName 'Orbit Bridge' -Direction Inbound -Action Allow -Protocol TCP -LocalPort $Port -RemoteAddress LocalSubnet -Profile Any"
+  Write-Host '     最后一条只放行同一局域网的设备连这个端口。'
+  if ($public) {
+    Write-Host '     如果这是你家里或公司的网络，也可以把它改成专用网络：'
+    Write-Host "       Set-NetConnectionProfile -InterfaceAlias '$($public[0].InterfaceAlias)' -NetworkCategory Private"
+  }
+  Write-Host ''
+}
+Test-Firewall
 
 if ($Check) {
   Write-Host ''
@@ -304,11 +382,34 @@ foreach ($d in $ws) { $wsArgs += @('-w', $d) }
 # ------------------------------------------------------------ Tailscale
 $advArgs = @()
 if (-not ($Rest -contains '--advertise') -and (Get-Command tailscale -ErrorAction SilentlyContinue)) {
-  $tsIp = (& tailscale ip -4 2>$null | Select-Object -First 1)
+  $tsIp = (Invoke-Native tailscale @('ip', '-4') -Capture | Select-Object -First 1)
   if ($tsIp) {
     $advArgs = @('--advertise', $tsIp.Trim())
     Ok "检测到 Tailscale，二维码里用 $($tsIp.Trim())，出门在外也能连"
   }
+}
+
+# 局域网地址：选有默认网关的物理网卡，跳过 VPN / 代理的 tun 网卡、WSL、Hyper-V、Docker 等虚拟网卡。
+# 只用来显示配对二维码，不写进开机自启的配置（DHCP 换了地址，桥接自己会重新猜）。
+function Get-LanAddress {
+  $virt = 'tun|tap|vEthernet|WSL|Docker|VMware|VirtualBox|Hyper-V|Loopback|xray|clash|sing-?box|v2ray|Wintun|Tailscale|ZeroTier|OpenVPN|WireGuard|TAP-|Npcap'
+  try {
+    $cfgs = @(Get-NetIPConfiguration -ErrorAction Stop | Where-Object {
+      $_.IPv4DefaultGateway -and $_.NetAdapter -and [string]$_.NetAdapter.Status -eq 'Up' -and
+      $_.InterfaceAlias -notmatch $virt -and [string]$_.NetAdapter.InterfaceDescription -notmatch $virt
+    })
+    foreach ($c in $cfgs) {
+      foreach ($a in @($c.IPv4Address)) {
+        if ($a.IPAddress -and $a.IPAddress -notmatch '^169\.254\.') { return $a.IPAddress }
+      }
+    }
+  } catch {}
+  return $null
+}
+$pairAdv = $advArgs
+if (-not $pairAdv -and -not ($Rest -contains '--advertise')) {
+  $lanIp = Get-LanAddress
+  if ($lanIp) { $pairAdv = @('--advertise', $lanIp); Ok "局域网地址：$lanIp（手机要连同一个 Wi-Fi）" }
 }
 
 # ------------------------------------------------------------ 启动
@@ -318,13 +419,13 @@ $rotate = $Rest -contains '--rotate-key'
 
 if ($Pair) {
   Set-Location $BridgeDir
-  $pairArgs = @($bridgeJs, '--agent-cmd', $AgentCmd, '--config-dir', $ConfDir) + $advArgs + $wsArgs + $passArgs + @('--print-pair')
+  $pairArgs = @($bridgeJs, '--agent-cmd', $AgentCmd, '--config-dir', $ConfDir) + $pairAdv + $wsArgs + $passArgs + @('--print-pair')
   if ($rotate) { $pairArgs += '--rotate-key' }
   & node @pairArgs
   $code = $LASTEXITCODE
   if ($rotate) {
     $b = Get-BgBridge
-    if ($b) { & taskkill.exe /PID $b.Id /T /F *> $null; Info '后台的 orbit-bridge 会用新密钥自动重启，手机要重新扫码。' }
+    if ($b) { Invoke-Native taskkill.exe @('/PID', $b.Id, '/T', '/F'); Info '后台的 orbit-bridge 会用新密钥自动重启，手机要重新扫码。' }
   }
   exit $code
 }
@@ -335,7 +436,7 @@ if ($InstallAutostart) {
   [void](Stop-Watcher)
   if ($rotate) {
     Set-Location $BridgeDir
-    & node $bridgeJs --config-dir $ConfDir --rotate-key --print-pair --no-qr *> $null
+    Invoke-Native node @($bridgeJs, '--config-dir', $ConfDir, '--rotate-key', '--print-pair', '--no-qr')
   }
 
   $watchNames = if ($WatchProcess) { @($WatchProcess | ForEach-Object { if ($_ -match '\.exe$') { $_ } else { "$_.exe" } }) } else { @('Antigravity.exe', 'agy.exe') }
@@ -377,6 +478,7 @@ if ($InstallAutostart) {
     Remove-Item -Force $StartupVbs -ErrorAction SilentlyContinue
     $kind = '计划任务'
   } catch {
+    Warn "注册计划任务没成功（$($_.Exception.Message.Trim())），改用「启动」文件夹。"
     Copy-Item -Force $WatchVbs $StartupVbs
     $kind = '启动文件夹'
   }
@@ -386,12 +488,13 @@ if ($InstallAutostart) {
   if ($Always) {
     Ok '常驻模式：登录后 orbit-bridge 一直在后台运行。'
   } else {
-    Ok "跟随模式：$($watchNames -join ' / ') 开着时 orbit-bridge 才运行，全部关掉 $grace 秒后自动停。"
+    Ok "跟随模式：$($watchNames -join ' / ') 开着时 orbit-bridge 才运行，完全退出 $grace 秒后自动停。"
+    Info '只关掉 Antigravity 的窗口不算退出，它还在后台运行；要在任务栏右下角的托盘图标里选「退出」。'
   }
   Write-Host ''
   Write-Host '手机还没配对的话，用 Orbit App 扫下面的二维码：'
   Set-Location $BridgeDir
-  & node $bridgeJs --agent-cmd $AgentCmd --config-dir $ConfDir @advArgs @wsArgs @passArgs --print-pair
+  & node $bridgeJs --agent-cmd $AgentCmd --config-dir $ConfDir @pairAdv @wsArgs @passArgs --print-pair
   Write-Host ''
   Write-Host '之后常用的命令：'
   Write-Host '  start-bridge.ps1 -Status               看后台状态和最近记录'
@@ -404,10 +507,10 @@ if ($InstallAutostart) {
 
 Write-Host ''
 Write-Host '正在启动 orbit-bridge，用 Orbit App 扫下面的二维码配对。按 Ctrl+C 停止。'
-Write-Host '第一次运行时 Windows 防火墙可能会弹窗，允许“专用网络”即可让手机连进来。'
+Write-Host '第一次运行时 Windows 防火墙可能会弹窗，允许“专用网络”即可让手机连进来。手机连不上的话看上面有没有防火墙提示。'
 Write-Host '想让它跟着 Antigravity 自动启动：start-bridge.ps1 -InstallAutostart'
 Set-Location $BridgeDir
-$allArgs = @($bridgeJs, '--agent-cmd', $AgentCmd, '--config-dir', $ConfDir) + $advArgs + $wsArgs
+$allArgs = @($bridgeJs, '--agent-cmd', $AgentCmd, '--config-dir', $ConfDir) + $pairAdv + $wsArgs
 if ($Rest) { $allArgs += $Rest }
 & node @allArgs
 exit $LASTEXITCODE

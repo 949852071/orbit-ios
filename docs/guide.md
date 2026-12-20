@@ -59,9 +59,9 @@ irm https://raw.githubusercontent.com/949852071/orbit-ios/main/install.ps1 | iex
 
 - 把 Orbit 下载到 `C:\Users\你的用户名\orbit-ios`（没有 git 就下载压缩包；以后再运行就是更新）
 - 没有 Node.js 18 以上，就从 nodejs.org 下载官方 zip 包并校验，不需要管理员权限
-- 检查 Antigravity CLI 和登录，没登录就打开浏览器登录
+- 没有 Antigravity CLI，就用官方命令 `irm https://antigravity.google/cli/install.ps1 | iex` 装上；再检查登录，没登录就打开浏览器登录
 - 问你允许手机打开哪些项目目录（多个用英文分号 `;` 隔开），之后记住
-- 设置成**跟着 Antigravity 启动**：每次登录 Windows 后在后台悄悄等着，Antigravity 桌面版或 `agy` 开着时才运行，都关掉 15 秒后自动停
+- 设置成**跟着 Antigravity 启动**：每次登录 Windows 后在后台悄悄等着，Antigravity 桌面版或 `agy` 开着时才运行，完全退出 15 秒后自动停（只关窗口不算，要在托盘图标里选「退出」）
 - 最后显示配对二维码
 
 想让它登录后一直运行（不看 Antigravity 开没开），先设置一个变量再运行：
@@ -77,8 +77,7 @@ $env:ORBIT_MODE = 'always'; irm https://raw.githubusercontent.com/949852071/orbi
 | 用 Google 账号登录 Antigravity | 登录要你本人在浏览器里同意。没有图形界面的服务器，可以在手机上登录，见[第 4 步](#没有图形界面的服务器怎么登录) |
 | 选允许手机打开的项目目录 | 这决定手机能碰哪些文件，只有你知道该开哪些 |
 | Linux 上输入 sudo 密码 | 装系统包和后台服务要管理员权限 |
-| Windows 上第一次装 Antigravity CLI | 我没能找到 Windows 官方安装命令的原文，为了不用错来源，脚本会提示你去[官方文档](https://antigravity.google/docs/getting-started)复制 |
-| Windows 防火墙弹窗时点「允许」 | 选「专用网络」就行，这是系统的安全确认 |
+| Windows 防火墙弹窗时点「允许」 | 选「专用网络」就行，这是系统的安全确认。脚本发现有拦截规则或网络是「公用」时，会给出要用管理员身份运行的修复命令 |
 | 把 App 装到 iPhone 上 | 需要用你自己的 Apple ID 签名，见第 2 步 |
 
 ---
@@ -149,7 +148,8 @@ Windows：
 
 **手机连不上电脑**
 - 确认手机和电脑在同一个 Wi-Fi，或者都开着 Tailscale。
-- Windows 检查防火墙有没有放行 Node.js 的「专用网络」。
+- Windows 检查防火墙有没有放行 Node.js 的「专用网络」。重新运行一次 `start-bridge.ps1 -Check`，有拦截规则或网络是「公用」时会提示怎么改。
+- 看二维码里的地址对不对：开着 VPN / 代理软件时可能选到它的虚拟网卡，用 `--advertise 192.168.x.x` 指定电脑在 Wi-Fi 里的地址。
 - Windows 跟随模式下，Antigravity 没开时桥接是停着的，这是正常的。
 - 用 `--status`（Linux）或 `-Status`（Windows）看后台在不在运行。
 

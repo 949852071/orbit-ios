@@ -15,6 +15,8 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 const https = require('https');
+const net = require('net');
+const { StringDecoder } = require('string_decoder');
 const { WebSocketServer } = require('ws');
 const { seal, Opener, b64url } = require('./crypto');
 
@@ -127,17 +129,84 @@ function loadKey(opts) {
   return key;
 }
 
-function guessLanAddress() {
-  const ifaces = os.networkInterfaces();
-  let fallback = '';
-  for (const list of Object.values(ifaces)) {
+// 虚拟网卡、VPN/代理的 tun 网卡：手机一般连不到这些地址
+const VIRTUAL_IFACE = /(^|[^a-z])(tun|tap|utun|wg|zt|veth|virbr|docker|br-|vethernet|wsl|hyper-v|vmware|vmnet|virtualbox|vbox|loopback|npcap|xray|clash|sing-?box|v2ray|wintun|meta|openvpn|anyconnect|forti|nordlynx)/i;
+const PHYSICAL_IFACE = /^(en|eth|wl|wlan|wi-?fi|ethernet)|以太网|无线|wlan|wi-?fi|ethernet/i;
+
+function ipv4ToInt(a) { return a.split('.').reduce((n, x) => (n << 8) + Number(x), 0) >>> 0; }
+function inCidr(a, base, bits) {
+  const mask = bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0;
+  return (ipv4ToInt(a) & mask) === (ipv4ToInt(base) & mask);
+}
+function isPrivateLan(a) {
+  return inCidr(a, '192.168.0.0', 16) || inCidr(a, '10.0.0.0', 8) || inCidr(a, '172.16.0.0', 12);
+}
+function isTailscale(name, a) {
+  return inCidr(a, '100.64.0.0', 10) && (/tailscale/i.test(name) || (process.platform === 'darwin' && /^utun/.test(name)));
+}
+
+/** 猜一个手机能连到的地址：Tailscale > 物理网卡上的局域网地址 > 其他局域网地址。 */
+function guessLanAddress(ifaces = os.networkInterfaces()) {
+  let best = null;
+  for (const [name, list] of Object.entries(ifaces)) {
     for (const i of list || []) {
-      if (i.family !== 'IPv4' || i.internal) continue;
-      if (i.address.startsWith('100.')) return i.address; // 多半是 Tailscale
-      if (!fallback) fallback = i.address;
+      if (i.family !== 'IPv4' && i.family !== 4) continue;
+      if (i.internal || inCidr(i.address, '169.254.0.0', 16) || inCidr(i.address, '127.0.0.0', 8)) continue;
+      let score;
+      if (isTailscale(name, i.address)) score = 100;
+      else if (VIRTUAL_IFACE.test(name)) continue;
+      else if (isPrivateLan(i.address)) score = PHYSICAL_IFACE.test(name) ? 50 : 40;
+      else score = 10;
+      if (!best || score > best.score) best = { score, address: i.address };
     }
   }
-  return fallback || '127.0.0.1';
+  return best ? best.address : '127.0.0.1';
+}
+
+/** Windows 上路径不区分大小写。 */
+function samePath(a, b) {
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+function isInside(root, target) {
+  if (samePath(root, target)) return true;
+  const prefix = root.endsWith(path.sep) ? root : root + path.sep;
+  return process.platform === 'win32'
+    ? target.toLowerCase().startsWith(prefix.toLowerCase())
+    : target.startsWith(prefix);
+}
+
+/** Windows 上 .cmd/.bat 不能直接 execFile（新版 Node 会报 EINVAL），要交给 cmd.exe。 */
+function agySpawn(bin, args) {
+  if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin)) {
+    return { file: `"${bin}" ${args.join(' ')}`, args: [], shell: true };
+  }
+  return { file: bin, args, shell: false };
+}
+
+/** git status --porcelain=v1 -z 的输出：每条 "XY 路径\0"，重命名/复制后面再跟一个 "旧路径\0"。 */
+function parsePorcelainZ(out) {
+  const parts = String(out || '').split('\0');
+  const files = [];
+  for (let i = 0; i < parts.length; i++) {
+    const e = parts[i];
+    if (e.length < 4) continue;
+    const xy = e.slice(0, 2);
+    const f = { status: xy.trim(), path: e.slice(3) };
+    if (/[RC]/.test(xy)) { f.from = parts[i + 1] || ''; i++; }
+    files.push(f);
+  }
+  return files;
+}
+
+/** 看本机这个端口是不是已经有别的程序在听（Windows 上 0.0.0.0 和 127.0.0.1 可以同时绑上，不会报错）。 */
+function portInUse(port, host = '127.0.0.1') {
+  return new Promise((resolve) => {
+    const sock = net.connect({ port, host });
+    const done = (v) => { sock.destroy(); resolve(v); };
+    sock.setTimeout(800, () => done(false));
+    sock.once('connect', () => done(true));
+    sock.once('error', () => done(false));
+  });
 }
 
 function splitCommand(cmd) {
@@ -315,6 +384,8 @@ class Bridge {
   constructor(opts, key) {
     this.opts = opts;
     this.key = key;
+    // 所有连接共用一份 nonce 记录：截获的消息换个新连接重发也会被拒绝
+    this.opener = new Opener(key);
     this.clients = new Set();
     this.sessions = new Map(); // sessionId -> { sessionId, workspace, title, busy, history: [] , updatedAt }
     this.permissions = new Map(); // requestId -> { resolve, sessionId, toolCall, options }
@@ -371,6 +442,7 @@ class Bridge {
       const update = params.update || {};
       // 桥接重启后自动恢复会话时，代理会把旧记录重放一遍；硬盘上已经有了，就不再重复记录和推送
       if (s.replaying) return;
+      if (s.collecting) { s.collecting.push(params); return; }
       if (update.content && update.content.type === 'image' && update.content.data) {
         update.content = this.storeImageBlock(update.content);
       }
@@ -497,13 +569,6 @@ class Bridge {
     s.history = events;
   }
 
-  clearHistory(s) {
-    s.history = [];
-    s.diskLoaded = true;
-    s.historyLines = 0;
-    try { fs.writeFileSync(this.historyFile(s.sessionId), '', { mode: 0o600 }); } catch (_) { /* 忽略 */ }
-  }
-
   /** 桥接重启前的会话，发消息前先让代理恢复它。 */
   async resumeIfStale(s) {
     if (!s.stale) return;
@@ -557,7 +622,7 @@ class Bridge {
     const target = path.resolve(root, String(rel || '.'));
     let real;
     try { real = fs.realpathSync(target); } catch (_) { throw new Error('文件不存在'); }
-    if (real !== root && !real.startsWith(root + path.sep)) throw new Error('不能访问工作区以外的文件');
+    if (!isInside(root, real)) throw new Error('不能访问工作区以外的文件');
     return { root, real };
   }
 
@@ -625,12 +690,12 @@ class Bridge {
   onConnection(ws, req) {
     const ip = req.socket.remoteAddress || '?';
     if (this.isBanned(ip)) { ws.close(1008, 'banned'); return; }
-    const client = { ws, ip, opener: new Opener(this.key), authed: false };
+    const client = { ws, ip, authed: false };
     const authTimer = setTimeout(() => { if (!client.authed) ws.close(1008, 'auth timeout'); }, 10000);
     ws.on('message', (data) => {
       let msg;
       try {
-        msg = client.opener.open(data.toString());
+        msg = this.opener.open(data.toString());
       } catch (e) {
         this.noteFailure(ip);
         ws.close(1008, 'bad frame');
@@ -662,8 +727,9 @@ class Bridge {
       return w;
     }
     const abs = path.resolve(String(ws));
-    if (!this.opts.workspaces.includes(abs)) throw new Error('这个文件夹不在允许的工作区列表里');
-    return abs;
+    const hit = this.opts.workspaces.find((w) => samePath(w, abs));
+    if (!hit) throw new Error('这个文件夹不在允许的工作区列表里');
+    return hit;
   }
 
   async handleClient(client, msg) {
@@ -738,7 +804,7 @@ class Bridge {
         reply({
           type: 'sessions',
           sessions: [...this.sessions.values()].map((s) => this.sessionSummary(s)),
-          remote: remote.filter((r) => !r.cwd || this.opts.workspaces.includes(path.resolve(r.cwd))),
+          remote: remote.filter((r) => !r.cwd || this.opts.workspaces.some((w) => samePath(w, path.resolve(r.cwd)))),
         });
         return;
       }
@@ -756,10 +822,23 @@ class Bridge {
         await this.agent.ensureStarted();
         const cwd = this.resolveWorkspace(msg.workspace);
         const s = this.ensureSession(String(msg.sessionId), cwd);
-        this.clearHistory(s);
-        const res = await this.agent.request('session/load', { sessionId: s.sessionId, cwd, mcpServers: [] });
+        // 电脑上已经有记录就保留它（比代理重放的更全），重放的内容丢掉；
+        // 没有记录才用重放的内容，而且要等 session/load 成功后再记下来，失败了什么都不动
+        this.loadHistoryFromDisk(s);
+        const keepLocal = s.history.length > 0;
+        if (keepLocal) s.replaying = true; else s.collecting = [];
+        let res;
+        let collected = [];
+        try {
+          res = await this.agent.request('session/load', { sessionId: s.sessionId, cwd, mcpServers: [] });
+        } finally {
+          collected = s.collecting || [];
+          s.replaying = false;
+          s.collecting = null;
+        }
         s.stale = false;
         this.applyNewSessionResult(s, res);
+        for (const p of collected) this.onAgentNotification('session/update', p);
         reply(Object.assign({ type: 'sessionLoaded', session: this.sessionSummary(s) }, this.sessionConfig(s)));
         return;
       }
@@ -924,10 +1003,12 @@ class Bridge {
       }
       case 'gitChanges': {
         const cwd = fs.realpathSync(this.resolveWorkspace(msg.workspace));
-        const status = await this.runGit(cwd, ['status', '--porcelain=v1', '-uall']);
+        // core.quotePath=false：中文文件名原样输出，不变成 \344\270... 这样的转义
+        const q = ['-c', 'core.quotePath=false'];
+        const status = await this.runGit(cwd, [...q, 'status', '--porcelain=v1', '-z', '-uall']);
         if (status === null) { reply({ type: 'gitChanges', isRepo: false, files: [], diff: '' }); return; }
-        const files = status.split('\n').filter(Boolean).map((l) => ({ status: l.slice(0, 2).trim(), path: l.slice(3) }));
-        let diff = (await this.runGit(cwd, ['diff', '--no-color', 'HEAD'])) || (await this.runGit(cwd, ['diff', '--no-color'])) || '';
+        const files = parsePorcelainZ(status);
+        let diff = (await this.runGit(cwd, [...q, 'diff', '--no-color', 'HEAD'])) || (await this.runGit(cwd, [...q, 'diff', '--no-color'])) || '';
         const truncated = diff.length > 800 * 1024;
         if (truncated) diff = diff.slice(0, 800 * 1024);
         reply({ type: 'gitChanges', isRepo: true, files, diff, truncated });
@@ -942,13 +1023,20 @@ class Bridge {
         console.log(`[orbit] 手机在 ${cwd} 运行命令：${command}`);
         const isWin = process.platform === 'win32';
         const child = isWin
-          ? spawn('powershell.exe', ['-NoProfile', '-Command', command], { cwd, windowsHide: true })
+          // Windows PowerShell 5.1 默认按系统代码页（中文系统是 GBK）输出，这里统一成 UTF-8
+          ? spawn('powershell.exe', ['-NoProfile', '-Command',
+            '[Console]::OutputEncoding=[Text.Encoding]::UTF8;$OutputEncoding=[Text.Encoding]::UTF8;' + command], { cwd, windowsHide: true })
           : spawn(process.env.SHELL || '/bin/sh', ['-lc', command], { cwd });
         this.runs.set(runId, child);
         const timer = setTimeout(() => child.kill(), 30 * 60 * 1000);
-        const forward = (stream) => (d) => this.broadcast({ type: 'terminalOutput', runId, stream, data: d.toString('utf8') });
-        child.stdout.on('data', forward('stdout'));
-        child.stderr.on('data', forward('stderr'));
+        // 一个汉字可能被拆在两块数据里，用 StringDecoder 接好再发
+        const forward = (stream) => {
+          const dec = new StringDecoder('utf8');
+          child[stream].on('data', (d) => { const t = dec.write(d); if (t) this.broadcast({ type: 'terminalOutput', runId, stream, data: t }); });
+          child[stream].on('end', () => { const t = dec.end(); if (t) this.broadcast({ type: 'terminalOutput', runId, stream, data: t }); });
+        };
+        forward('stdout');
+        forward('stderr');
         child.on('error', (e) => this.broadcast({ type: 'terminalOutput', runId, stream: 'stderr', data: e.message + '\n' }));
         child.on('close', (code, signal) => {
           clearTimeout(timer);
@@ -967,7 +1055,8 @@ class Bridge {
       case 'loginStatus': {
         if (!this.opts.agyBin) throw new Error('不知道 agy 在哪里，没法检查登录状态');
         const code = await new Promise((resolve) => {
-          execFile(this.opts.agyBin, ['login', '--status'], { timeout: 20000, windowsHide: true }, (err) => resolve(err ? (err.code || 1) : 0));
+          const c = agySpawn(this.opts.agyBin, ['login', '--status']);
+          execFile(c.file, c.args, { timeout: 20000, windowsHide: true, shell: c.shell }, (err) => resolve(err ? (err.code || 1) : 0));
         });
         reply({ type: 'loginStatus', signedIn: code === 0 });
         return;
@@ -983,13 +1072,15 @@ class Bridge {
           const args = process.platform === 'darwin' ? ['-q', '/dev/null', 'sh', '-c', quoted] : ['-qfc', quoted, '/dev/null'];
           child = spawn('/usr/bin/script', args, { env: Object.assign({}, process.env, { TERM: 'dumb' }) });
         } else {
-          child = spawn(this.opts.agyBin, ['login', '--no-browser'], { windowsHide: true, shell: process.platform === 'win32' });
+          const c = agySpawn(this.opts.agyBin, ['login', '--no-browser']);
+          child = spawn(c.file, c.args, { windowsHide: true, shell: c.shell });
         }
         this.login = child;
         const strip = (s) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r/g, '');
-        const forward = (d) => this.broadcast({ type: 'loginOutput', data: strip(d.toString('utf8')) });
-        child.stdout.on('data', forward);
-        child.stderr.on('data', forward);
+        for (const stream of ['stdout', 'stderr']) {
+          const dec = new StringDecoder('utf8');
+          child[stream].on('data', (d) => { const t = dec.write(d); if (t) this.broadcast({ type: 'loginOutput', data: strip(t) }); });
+        }
         child.on('error', (e) => this.broadcast({ type: 'loginOutput', data: `启动 agy login 失败：${e.message}\n` }));
         child.on('close', (code) => {
           if (this.login === child) this.login = null;
@@ -1061,7 +1152,11 @@ if (require.main === module) {
     bridge.printPairing();
     process.exit(0);
   }
-  bridge.listen();
+  const bindsAll = opts.host === '0.0.0.0' || opts.host === '::';
+  (bindsAll ? portInUse(opts.port) : Promise.resolve(false)).then((busy) => {
+    if (busy) die(`本机 ${opts.port} 端口已经被别的程序占用了（连 127.0.0.1:${opts.port} 有人应答）。换个端口：--port 8766，或者先关掉那个程序`);
+    bridge.listen();
+  });
   bridge.agent.ensureStarted()
     .then((init) => {
       const info = init.agentInfo || {};
@@ -1088,4 +1183,4 @@ if (require.main === module) {
   process.on('SIGTERM', shutdown);
 }
 
-module.exports = { Bridge, AcpAgent, parseArgs };
+module.exports = { Bridge, AcpAgent, parseArgs, guessLanAddress, parsePorcelainZ, isInside, samePath, agySpawn };

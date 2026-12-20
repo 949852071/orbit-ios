@@ -24,6 +24,11 @@ jobs:
           node-version: 22
       - run: npm install --no-audit --no-fund
       - run: npm test
+      - name: 给一键安装脚本准备本地分支
+        # 安装脚本从本地仓库 clone 时要一个分支名；PR 的检出是游离的合并提交，没有 main 分支
+        run: |
+          git branch -f ci-head HEAD
+          echo "ORBIT_BRANCH=ci-head" >> "$GITHUB_ENV"
       - name: 一键脚本语法和环境检查
         working-directory: .
         run: |
@@ -86,6 +91,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: 给一键安装脚本准备本地分支
+        shell: bash
+        run: |
+          git branch -f ci-head HEAD
+          echo "ORBIT_BRANCH=ci-head" >> "$GITHUB_ENV"
       - name: 桥接程序测试
         working-directory: bridge
         run: |
@@ -95,6 +105,24 @@ jobs:
         shell: powershell
         run: |
           $env:ORBIT_AGENT_CMD = "node `"$PWD\bridge\test\mock-agent.js`""
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\start-bridge.ps1 -Check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: 一键脚本找到 agy 后的检查不会因为 stderr 退出（Windows PowerShell 5.1）
+        shell: powershell
+        run: |
+          # 假的 agy：和真的一样把用法说明写到 stderr。PowerShell 5.1 + ErrorActionPreference Stop 时，
+          # 以前的 `agy acp --help *> $null` 会在这里让脚本直接退出
+          $bin = Join-Path $env:RUNNER_TEMP 'fake-agy'
+          New-Item -ItemType Directory -Force $bin | Out-Null
+          Set-Content -Encoding ASCII (Join-Path $bin 'agy.cmd') @(
+            '@echo off',
+            'if "%1"=="acp" (echo Usage: agy.exe acp [flags] 1>&2 & exit /b 0)',
+            'if "%1"=="--version" (echo 1.6.1 & echo some warning 1>&2 & exit /b 0)',
+            'if "%1"=="login" (echo checking login 1>&2 & exit /b 0)',
+            'exit /b 0')
+          $env:PATH = "$bin;$env:PATH"
+          $env:ORBIT_CONFIG_DIR = "$env:RUNNER_TEMP\orbit-agy"
+          Remove-Item Env:ORBIT_AGENT_CMD -ErrorAction SilentlyContinue
           powershell -NoProfile -ExecutionPolicy Bypass -File .\start-bridge.ps1 -Check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: 一键脚本在没有 Node 的情况下自己装 Node（PowerShell 7）
