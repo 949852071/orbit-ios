@@ -1,0 +1,29 @@
+{b}you@my-server:~${/} curl -fsSL https://raw.githubusercontent.com/949852071/orbit-ios/main/install.sh | bash
+
+Orbit 一行安装 / 更新
+---------------------
+  {c}…{/} 下载 Orbit 到 /home/you/orbit-ios
+  {g}✓{/} 代码已是最新：/home/you/orbit-ios
+
+Orbit 电脑端一键安装 + 启动
+---------------------------
+  {g}✓{/} 基础工具：curl、tar、xz
+  {c}…{/} 从 nodejs.org 下载 Node.js（latest-v22.x，linux-x64）
+  {g}✓{/} Node.js 已装到 /home/you/.orbit-bridge/node
+  {c}…{/} 没找到 agy，用官方安装命令安装 Antigravity CLI
+  {g}✓{/} Antigravity CLI：（版本号）（/home/you/.local/bin/agy）
+  {g}✓{/} orbit-bridge 依赖已就绪
+  {g}✓{/} Antigravity 已登录
+
+  手机只能在你允许的项目目录里开会话。
+  输入一个或多个目录，用空格分开（直接回车就用 /home/you）：
+  > {y}~/code/my-app{/}
+  {g}✓{/} 工作区：/home/you/code/my-app
+  {c}…{/} 写入 /etc/systemd/system/orbit-bridge.service
+  {g}✓{/} 后台服务已启动，开机会自动运行，出错会自动重启。
+
+用 Orbit App 的「添加电脑」扫这个二维码，或把下面的链接粘贴进去：
+
+  orbit://pair?h=192.168.1.20&p=8765&n=my-server#k={d}（你的密钥）{/}
+
+[[QR]]

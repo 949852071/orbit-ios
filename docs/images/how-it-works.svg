@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="300" viewBox="0 0 860 300" font-family="-apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'WenQuanYi Zen Hei', sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#6b6f86"/>
+    </marker>
+  </defs>
+  <rect width="860" height="300" rx="16" fill="#f5f6fb"/>
+  <!-- phone -->
+  <rect x="40" y="50" width="150" height="210" rx="26" fill="#ffffff" stroke="#c9cbe0" stroke-width="2"/>
+  <rect x="90" y="62" width="50" height="8" rx="4" fill="#d9dbea"/>
+  <text x="115" y="140" font-size="22" font-weight="700" text-anchor="middle" fill="#3b3f9e">Orbit</text>
+  <text x="115" y="166" font-size="14" text-anchor="middle" fill="#55586e">iPhone App</text>
+  <text x="115" y="230" font-size="12" text-anchor="middle" fill="#8a8da3">发消息、审批、看文件</text>
+  <!-- arrow 1 -->
+  <line x1="200" y1="155" x2="330" y2="155" stroke="#6b6f86" stroke-width="2" marker-start="url(#a)" marker-end="url(#a)"/>
+  <text x="265" y="138" font-size="13" text-anchor="middle" fill="#3b3f9e">加密 WebSocket</text>
+  <text x="265" y="180" font-size="12" text-anchor="middle" fill="#8a8da3">局域网 / Tailscale / wss</text>
+  <!-- computer -->
+  <rect x="340" y="70" width="230" height="170" rx="14" fill="#ffffff" stroke="#c9cbe0" stroke-width="2"/>
+  <text x="455" y="100" font-size="14" text-anchor="middle" fill="#55586e">你的电脑（Linux / Windows）</text>
+  <rect x="365" y="118" width="180" height="46" rx="10" fill="#e9eafe"/>
+  <text x="455" y="147" font-size="16" font-weight="600" text-anchor="middle" fill="#3b3f9e">orbit-bridge</text>
+  <text x="455" y="192" font-size="12" text-anchor="middle" fill="#8a8da3">一行命令装好，后台运行</text>
+  <text x="455" y="212" font-size="12" text-anchor="middle" fill="#8a8da3">只能打开你允许的项目目录</text>
+  <!-- arrow 2 -->
+  <line x1="580" y1="155" x2="660" y2="155" stroke="#6b6f86" stroke-width="2" marker-start="url(#a)" marker-end="url(#a)"/>
+  <text x="620" y="138" font-size="13" text-anchor="middle" fill="#3b3f9e">agy acp</text>
+  <!-- agent -->
+  <rect x="670" y="90" width="150" height="130" rx="14" fill="#ffffff" stroke="#c9cbe0" stroke-width="2"/>
+  <text x="745" y="140" font-size="16" font-weight="600" text-anchor="middle" fill="#2f3245">Antigravity</text>
+  <text x="745" y="162" font-size="14" text-anchor="middle" fill="#55586e">CLI（agy）</text>
+  <text x="745" y="196" font-size="12" text-anchor="middle" fill="#8a8da3">读写你的项目</text>
+</svg>

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="775" height="162" viewBox="0 0 775 162">
+<rect width="775" height="162" rx="10" fill="#1e1f29"/>
+<rect width="775" height="32" rx="10" fill="#2b2d3a"/><rect y="22" width="775" height="10" fill="#2b2d3a"/>
+<circle cx="18" cy="16" r="6" fill="#ff5f57"/>
+<circle cx="38" cy="16" r="6" fill="#febc2e"/>
+<circle cx="58" cy="16" r="6" fill="#28c840"/>
+<text x="387.5" y="21" fill="#a9abbd" font-size="13" text-anchor="middle" font-family="-apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">Windows PowerShell</text>
+<g font-family="ui-monospace, Menlo, Consolas, 'PingFang SC', 'Microsoft YaHei', monospace" font-size="14">
+<text x="18" y="48" fill="#e6e6ef" xml:space="preserve"><tspan fill="#ffffff" font-weight="600">PS C:\Users\you&gt;</tspan><tspan> cd orbit-ios</tspan></text>
+<text x="18" y="68" fill="#e6e6ef" xml:space="preserve"><tspan fill="#ffffff" font-weight="600">PS C:\Users\you\orbit-ios&gt;</tspan><tspan> .\start-bridge.cmd -Status             </tspan><tspan fill="#8a8fa8"># 看后台状态和最近记录</tspan></text>
+<text x="18" y="88" fill="#e6e6ef" xml:space="preserve"><tspan fill="#ffffff" font-weight="600">PS C:\Users\you\orbit-ios&gt;</tspan><tspan> .\start-bridge.cmd -Pair               </tspan><tspan fill="#8a8fa8"># 再显示一次配对二维码</tspan></text>
+<text x="18" y="108" fill="#e6e6ef" xml:space="preserve"><tspan fill="#ffffff" font-weight="600">PS C:\Users\you\orbit-ios&gt;</tspan><tspan> .\start-bridge.cmd -Stop               </tspan><tspan fill="#8a8fa8"># 停掉后台</tspan></text>
+<text x="18" y="128" fill="#e6e6ef" xml:space="preserve"><tspan fill="#ffffff" font-weight="600">PS C:\Users\you\orbit-ios&gt;</tspan><tspan> .\start-bridge.cmd -UninstallAutostart </tspan><tspan fill="#8a8fa8"># 取消开机自启</tspan></text>
+</g></svg>

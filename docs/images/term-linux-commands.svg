@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="741" height="142" viewBox="0 0 741 142">
+<rect width="741" height="142" rx="10" fill="#1e1f29"/>
+<rect width="741" height="32" rx="10" fill="#2b2d3a"/><rect y="22" width="741" height="10" fill="#2b2d3a"/>
+<circle cx="18" cy="16" r="6" fill="#ff5f57"/>
+<circle cx="38" cy="16" r="6" fill="#febc2e"/>
+<circle cx="58" cy="16" r="6" fill="#28c840"/>
+<text x="370.5" y="21" fill="#a9abbd" font-size="13" text-anchor="middle" font-family="-apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">终端</text>
+<g font-family="ui-monospace, Menlo, Consolas, 'PingFang SC', 'Microsoft YaHei', monospace" font-size="14">
+<text x="18" y="48" fill="#e6e6ef" xml:space="preserve"><tspan fill="#ffffff" font-weight="600">you@my-server:~$</tspan><tspan> bash ~/orbit-ios/start-bridge.sh --status    </tspan><tspan fill="#8a8fa8"># 看后台状态和最近日志</tspan></text>
+<text x="18" y="68" fill="#e6e6ef" xml:space="preserve"><tspan fill="#ffffff" font-weight="600">you@my-server:~$</tspan><tspan> bash ~/orbit-ios/start-bridge.sh --pair      </tspan><tspan fill="#8a8fa8"># 再显示一次配对二维码</tspan></text>
+<text x="18" y="88" fill="#e6e6ef" xml:space="preserve"><tspan fill="#ffffff" font-weight="600">you@my-server:~$</tspan><tspan> bash ~/orbit-ios/start-bridge.sh --stop      </tspan><tspan fill="#8a8fa8"># 停掉后台</tspan></text>
+<text x="18" y="108" fill="#e6e6ef" xml:space="preserve"><tspan fill="#ffffff" font-weight="600">you@my-server:~$</tspan><tspan> curl -fsSL …/install.sh | bash               </tspan><tspan fill="#8a8fa8"># 更新到最新版并重启</tspan></text>
+</g></svg>

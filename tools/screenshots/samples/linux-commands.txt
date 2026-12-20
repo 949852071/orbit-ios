@@ -1,0 +1,4 @@
+{b}you@my-server:~${/} bash ~/orbit-ios/start-bridge.sh --status    {d}# 看后台状态和最近日志{/}
+{b}you@my-server:~${/} bash ~/orbit-ios/start-bridge.sh --pair      {d}# 再显示一次配对二维码{/}
+{b}you@my-server:~${/} bash ~/orbit-ios/start-bridge.sh --stop      {d}# 停掉后台{/}
+{b}you@my-server:~${/} curl -fsSL …/install.sh | bash               {d}# 更新到最新版并重启{/}

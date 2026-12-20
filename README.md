@@ -9,6 +9,26 @@ iPhone (Orbit App)  ──加密 WebSocket──►  电脑 (orbit-bridge)  ─�
         └── 官方网页 Tab：在 Safari 视图里打开 Antigravity 官方 Remote Control 网页
 ```
 
+## 快速开始
+
+**图文步骤见 [使用指南](docs/guide.md)。** 电脑端只要一行命令，再运行一次就是更新：
+
+Linux：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/949852071/orbit-ios/main/install.sh | bash
+```
+
+Windows（PowerShell）：
+
+```powershell
+irm https://raw.githubusercontent.com/949852071/orbit-ios/main/install.ps1 | iex
+```
+
+然后从 [Releases](https://github.com/949852071/orbit-ios/releases/latest) 下载 IPA 装到 iPhone，扫电脑上显示的二维码就能用。
+
+<img src="docs/images/app-session.png" width="260" alt="Orbit 会话页示例"> <img src="docs/images/app-machine.png" width="260" alt="Orbit 电脑详情页示例">
+
 ## 为什么这么设计
 
 查过的情况（2026 年 12 月）：
@@ -43,6 +63,7 @@ iPhone (Orbit App)  ──加密 WebSocket──►  电脑 (orbit-bridge)  ─�
 | --- | --- |
 | `ios/Orbit.xcodeproj` | Xcode 工程，直接双击打开 |
 | `ios/Orbit/` | SwiftUI 源码（iOS 17+） |
+| `install.sh` / `install.ps1` | 一行命令安装和更新（Linux / Windows） |
 | `start-bridge.sh` | Linux 一键安装并启动电脑端 |
 | `start-bridge.ps1` / `start-bridge.cmd` | Windows 一键安装并启动电脑端 |
 | `scripts/orbit-watch.ps1` | Windows 后台看守程序，跟着 Antigravity 启动和停止桥接 |
@@ -50,16 +71,17 @@ iPhone (Orbit App)  ──加密 WebSocket──►  电脑 (orbit-bridge)  ─�
 | `scripts/build_unsigned_ipa.sh` | 在 Mac 上打未签名 IPA |
 | `.github/workflows/build-ipa.yml` | GitHub Actions：用 macOS 机器自动打 IPA |
 | `tools/gen_xcodeproj.rb` | 重新生成 Xcode 工程（加删源文件后用） |
+| `docs/guide.md` | 配图的使用指南 |
 | `docs/protocol.md` | 手机和桥接程序之间的消息格式 |
+| `tools/screenshots/` | 生成指南配图用的示例代理和脚本 |
 
-## 第一步（Linux）：一键脚本
+## 电脑端详解（Linux）
 
-在要被控制的 Linux 电脑上运行：
+推荐用上面的一行命令，它会下载到 `~/orbit-ios` 并装成后台服务。也可以自己 clone 后运行脚本：
 
 ```bash
 git clone https://github.com/949852071/orbit-ios.git && bash orbit-ios/start-bridge.sh
 ```
-
 
 脚本会自动做完这些事，缺什么装什么：
 
@@ -104,15 +126,15 @@ bash orbit-ios/start-bridge.sh --install-service
 | `bash orbit-ios/start-bridge.sh --pair --rotate-key` | 换新密钥并重启服务，旧配对全部作废 |
 | `bash orbit-ios/start-bridge.sh --stop` | 停止后台运行 |
 | `bash orbit-ios/start-bridge.sh --uninstall-service` | 删除服务 |
-| `git -C orbit-ios pull && systemctl restart orbit-bridge` | 更新后重启 |
+| `curl -fsSL https://raw.githubusercontent.com/949852071/orbit-ios/main/install.sh \| bash` | 更新到最新版并重启 |
 
 想换工作区或端口，带上新参数再跑一次 `--install-service` 就会覆盖旧服务。
 
 没有 systemd 的系统（某些容器、OpenRC 等）用后备方式：`bash orbit-ios/start-bridge.sh --daemon`。它用 nohup 在后台运行，日志写在 `~/.orbit-bridge/bridge.log`，`--status`、`--pair`、`--stop` 一样能用，只是重启电脑后要再运行一次。
 
-## 第一步（Windows）：一键脚本
+## 电脑端详解（Windows）
 
-在 PowerShell 里运行：
+推荐用上面的一行命令，它会下载到 `%USERPROFILE%\orbit-ios` 并设置成跟着 Antigravity 启动。也可以自己 clone 后运行脚本（前台运行，关掉窗口就停）：
 
 ```powershell
 git clone https://github.com/949852071/orbit-ios.git; powershell -ExecutionPolicy Bypass -File orbit-ios\start-bridge.ps1

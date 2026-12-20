@@ -1,0 +1,5 @@
+{b}PS C:\Users\you>{/} cd orbit-ios
+{b}PS C:\Users\you\orbit-ios>{/} .\start-bridge.cmd -Status             {d}# 看后台状态和最近记录{/}
+{b}PS C:\Users\you\orbit-ios>{/} .\start-bridge.cmd -Pair               {d}# 再显示一次配对二维码{/}
+{b}PS C:\Users\you\orbit-ios>{/} .\start-bridge.cmd -Stop               {d}# 停掉后台{/}
+{b}PS C:\Users\you\orbit-ios>{/} .\start-bridge.cmd -UninstallAutostart {d}# 取消开机自启{/}

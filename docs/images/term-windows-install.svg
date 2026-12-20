@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="850" height="702" viewBox="0 0 850 702">
+<rect width="850" height="702" rx="10" fill="#1e1f29"/>
+<rect width="850" height="32" rx="10" fill="#2b2d3a"/><rect y="22" width="850" height="10" fill="#2b2d3a"/>
+<circle cx="18" cy="16" r="6" fill="#ff5f57"/>
+<circle cx="38" cy="16" r="6" fill="#febc2e"/>
+<circle cx="58" cy="16" r="6" fill="#28c840"/>
+<text x="425.0" y="21" fill="#a9abbd" font-size="13" text-anchor="middle" font-family="-apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">Windows PowerShell</text>
+<g font-family="ui-monospace, Menlo, Consolas, 'PingFang SC', 'Microsoft YaHei', monospace" font-size="14">
+<text x="18" y="48" fill="#e6e6ef" xml:space="preserve"><tspan fill="#ffffff" font-weight="600">PS C:\Users\you&gt;</tspan><tspan> irm https://raw.githubusercontent.com/949852071/orbit-ios/main/install.ps1 | iex</tspan></text>
+<text x="18" y="68" fill="#e6e6ef" xml:space="preserve"></text>
+<text x="18" y="88" fill="#e6e6ef" xml:space="preserve"><tspan>Orbit 一行安装 / 更新（Windows）</tspan></text>
+<text x="18" y="108" fill="#e6e6ef" xml:space="preserve"><tspan>----------------------------------</tspan></text>
+<text x="18" y="128" fill="#e6e6ef" xml:space="preserve"><tspan>  </tspan><tspan fill="#8be9fd">...</tspan><tspan>  下载 Orbit 到 C:\Users\you\orbit-ios</tspan></text>
+<text x="18" y="148" fill="#e6e6ef" xml:space="preserve"><tspan>  </tspan><tspan fill="#50fa7b">[OK]</tspan><tspan> 代码已是最新：C:\Users\you\orbit-ios</tspan></text>
+<text x="18" y="168" fill="#e6e6ef" xml:space="preserve"></text>
+<text x="18" y="188" fill="#e6e6ef" xml:space="preserve"><tspan>Orbit 电脑端一键安装 + 启动（Windows）</tspan></text>
+<text x="18" y="208" fill="#e6e6ef" xml:space="preserve"><tspan>--------------------------------------</tspan></text>
+<text x="18" y="228" fill="#e6e6ef" xml:space="preserve"><tspan>  </tspan><tspan fill="#50fa7b">[OK]</tspan><tspan> Node.js v22.x（C:\Users\you\.orbit-bridge\node\node.exe）</tspan></text>
+<text x="18" y="248" fill="#e6e6ef" xml:space="preserve"><tspan>  </tspan><tspan fill="#50fa7b">[OK]</tspan><tspan> Antigravity CLI：（版本号）（agy.exe 的位置）</tspan></text>
+<text x="18" y="268" fill="#e6e6ef" xml:space="preserve"><tspan>  </tspan><tspan fill="#50fa7b">[OK]</tspan><tspan> orbit-bridge 依赖已就绪</tspan></text>
+<text x="18" y="288" fill="#e6e6ef" xml:space="preserve"><tspan>  </tspan><tspan fill="#50fa7b">[OK]</tspan><tspan> Antigravity 已登录</tspan></text>
+<text x="18" y="308" fill="#e6e6ef" xml:space="preserve"></text>
+<text x="18" y="328" fill="#e6e6ef" xml:space="preserve"><tspan>  手机只能在你允许的项目目录里开会话。</tspan></text>
+<text x="18" y="348" fill="#e6e6ef" xml:space="preserve"><tspan>  输入一个或多个目录，用英文分号 ; 分开（直接回车就用 C:\Users\you）：</tspan></text>
+<text x="18" y="368" fill="#e6e6ef" xml:space="preserve"><tspan>  &gt; </tspan><tspan fill="#f1fa8c">D:\code\my-app</tspan></text>
+<text x="18" y="388" fill="#e6e6ef" xml:space="preserve"><tspan>  </tspan><tspan fill="#50fa7b">[OK]</tspan><tspan> 工作区：D:\code\my-app</tspan></text>
+<text x="18" y="408" fill="#e6e6ef" xml:space="preserve"><tspan>  </tspan><tspan fill="#50fa7b">[OK]</tspan><tspan> 已设置开机自启（计划任务）</tspan></text>
+<text x="18" y="428" fill="#e6e6ef" xml:space="preserve"><tspan>  </tspan><tspan fill="#50fa7b">[OK]</tspan><tspan> 跟随模式：Antigravity.exe / agy.exe 开着时 orbit-bridge 才运行，全部关掉 15 秒后自动停。</tspan></text>
+<text x="18" y="448" fill="#e6e6ef" xml:space="preserve"></text>
+<text x="18" y="468" fill="#e6e6ef" xml:space="preserve"><tspan>手机还没配对的话，用 Orbit App 扫下面的二维码：</tspan></text>
+<text x="18" y="488" fill="#e6e6ef" xml:space="preserve"></text>
+<text x="18" y="508" fill="#e6e6ef" xml:space="preserve"><tspan>  orbit://pair?h=192.168.1.20&amp;p=8765&amp;n=MY-PC#k=</tspan><tspan fill="#8a8fa8">（你的密钥）</tspan></text>
+<text x="18" y="528" fill="#e6e6ef" xml:space="preserve"></text>
+<rect x="20" y="534" width="132" height="132" rx="6" fill="none" stroke="#8a8fa8" stroke-dasharray="5 4"/>
+<text x="168" y="598.0" fill="#8a8fa8">这里会显示配对二维码</text>
+<text x="168" y="620.0" fill="#8a8fa8">（每台电脑都不一样，别发给别人）</text>
+</g></svg>

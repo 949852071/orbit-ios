@@ -103,6 +103,10 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File .\start-bridge.ps1 -Stop
           WaitFor { -not (Up) } 20 '-Stop stopped the background bridge'
           Stop-Process -Id $p.Id -Force
+          $k1 = Get-Content "$env:ORBIT_CONFIG_DIR\pairing.key"
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\start-bridge.ps1 -Pair --rotate-key
+          if ($LASTEXITCODE -ne 0) { throw '-Pair failed' }
+          if ((Get-Content "$env:ORBIT_CONFIG_DIR\pairing.key") -eq $k1) { throw '--rotate-key was not passed through' }
           powershell -NoProfile -ExecutionPolicy Bypass -File .\start-bridge.ps1 -UninstallAutostart
           if (Get-ScheduledTask -TaskName OrbitBridge -ErrorAction SilentlyContinue) { throw 'scheduled task still registered' }
           Get-Content "$env:ORBIT_CONFIG_DIR\watcher.log"
@@ -195,5 +199,6 @@ jobs:
           make_latest: true
           body: |
             未签名 IPA：下载下面的 Orbit-${{ steps.build.outputs.version }}-unsigned.ipa，用 Sideloadly 或 AltStore 重签后安装。
-            电脑端：在 orbit-ios 文件夹里 git pull，然后重新运行一键脚本。
+            电脑端更新：再运行一次安装命令。Linux：curl -fsSL https://raw.githubusercontent.com/949852071/orbit-ios/main/install.sh | bash ；Windows：irm https://raw.githubusercontent.com/949852071/orbit-ios/main/install.ps1 | iex
+            图文步骤见 https://github.com/949852071/orbit-ios/blob/main/docs/guide.md
           files: ${{ steps.build.outputs.ipa }}
